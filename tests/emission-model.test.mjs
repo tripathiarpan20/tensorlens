@@ -80,6 +80,21 @@ test("rank gate uses the requested burn-adjusted demand rank", () => {
   assert.ok(Math.abs(bar - 2 / total) < Number.EPSILON);
 });
 
+test("rank overrides and gate-off redistribute the full network and preserve burn inversion", () => {
+  const subnets = [point(1, 0.6), point(2, 0.3), point(3, 0.1)];
+  const allocations = [0, 1, 2, 3].map((rank) => {
+    const bar = deriveRankGateBar(subnets, rank);
+    const shares = subnets.map((subnet) => calculateTaoShare(subnets, bar, 3, subnet.netuid, 0));
+    assert.ok(Math.abs(shares.reduce((sum, share) => sum + share, 0) - 1) < 1e-12);
+    const target = calculateTaoShare(subnets, bar, 3, 2, 0.4);
+    assert.ok(Math.abs(solveBurnForShare(subnets, bar, 3, 2, target) - 0.4) < 1e-12);
+    return shares;
+  });
+  allocations[0].forEach((share, index) => assert.ok(Math.abs(share - subnets[index].emaPrice) < 1e-12));
+  assert.ok(allocations[1][0] > allocations[3][0]);
+  assert.ok(allocations[1][2] < allocations[3][2]);
+});
+
 test("TaoStats records become one normalized live model snapshot", () => {
   const records = Array.from({ length: 33 }, (_, index) => {
     const id = index + 1;

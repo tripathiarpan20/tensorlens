@@ -22,6 +22,7 @@ import {
   calculateGrossAllocationGapUsd,
   calculateMinerLiquidation,
   calculateTaoShare,
+  deriveRankGateBar,
   solveBurnForShare,
 } from "./emission-model";
 import type { LiveSnapshot } from "./taostats-snapshot";
@@ -511,12 +512,21 @@ function Slider({
 export default function Home() {
   const [selectedNetuid, setSelectedNetuid] = useState(10);
   const [snapshot, setSnapshot] = useState<LiveSnapshot | null>(null);
+  const [gateRank, setGateRank] = useState(32);
   const modelSubnets = snapshot?.subnets ?? FALLBACK_SUBNETS;
   const enabledSubnets = useMemo(
     () => modelSubnets.filter((subnet) => subnet.emissionEnabled),
     [modelSubnets],
   );
-  const gateBar = snapshot?.gateBar ?? FALLBACK_GATE_BAR;
+  const availableGateRanks = Math.max(1, modelSubnets.filter(
+    (subnet) => subnet.emaPrice > 0 && subnet.minerBurned < 1,
+  ).length);
+  const effectiveGateRank = gateRank === 0 ? 0 : Math.min(gateRank, availableGateRanks);
+  // Derive from the loaded network, never the moving burn or price scenario.
+  const gateBar = useMemo(() => effectiveGateRank === 0 ? 0
+    : effectiveGateRank === 32 ? snapshot?.gateBar ?? FALLBACK_GATE_BAR
+    : deriveRankGateBar(modelSubnets, effectiveGateRank),
+  [effectiveGateRank, modelSubnets, snapshot]);
   const gateExponent = snapshot?.gateExponent ?? FALLBACK_GATE_EXPONENT;
   const taoUsdRate = snapshot?.taoUsd ?? FALLBACK_TAO_USD;
   const referenceSubnet = useMemo(
@@ -649,6 +659,26 @@ export default function Home() {
         <h1>See where emission<br /><em>value diverges.</em></h1>
         <p>Model how miner burn reshapes a subnet&apos;s TAO allocation, miner value, capped liquidity injection and chain-buy surplus — using one coherent TaoStats snapshot when connected.</p>
       </header>
+
+      <section className="selector-band" aria-label="Network theta gate visualization">
+        <div>
+          <span>NETWORK THETA GATE · VISUALIZATION</span>
+          <p id="gate-description">Applies to every subnet and all three sections. The midpoint stays fixed as scenario sliders move.</p>
+          <p role="status">{effectiveGateRank === 0 ? "Gate off · burn-adjusted demand is redistributed without Hill gating."
+            : `Rank ${effectiveGateRank} midpoint · θ ${(gateBar * 100).toFixed(3)}% of burn-adjusted demand.`}</p>
+          <p>Rank is a modeling override; the runtime uses a demand-mass threshold that lands near rank 32 by default.</p>
+        </div>
+        <label>
+          <span className="sr-only">Theta gate rank</span>
+          <select value={effectiveGateRank} aria-describedby="gate-description"
+            onChange={(event) => setGateRank(Number(event.target.value))}>
+            <option value={0}>Gate off</option>
+            {Array.from({ length: availableGateRanks }, (_, index) => index + 1).map((rank) => (
+              <option value={rank} key={rank}>Rank {rank}{rank === 32 ? " · default" : ""}</option>
+            ))}
+          </select>
+        </label>
+      </section>
 
       <section className="snapshot-bar" aria-label="Current network snapshot">
         <article><span>TAO / USD</span><b>$${taoUsdRate.toFixed(2)}</b><small>as at {shortDate(snapshot?.taoPriceCapturedAt ?? FALLBACK_TAO_PRICE_CAPTURE)}</small></article>
@@ -918,7 +948,7 @@ export default function Home() {
           <article>
             <span>02 · BURN + GATE</span>
             <code>sᵢ → sᵢ·gate(sᵢ) → normalize</code>
-            <p>Burn-adjusted demand is renormalized across every eligible subnet, passed through the fixed Hill gate, then redistributed over enabled subnets.</p>
+            <p>Burn-adjusted demand is renormalized across every eligible subnet, {effectiveGateRank === 0 ? "with Hill gating disabled" : `passed through the fixed rank-${effectiveGateRank} Hill gate`}, then redistributed over enabled subnets.</p>
           </article>
           <article>
             <span>03 · GROSS VALUE GAP</span>
@@ -957,7 +987,7 @@ export default function Home() {
         <div>
           <span>MODEL SOURCE</span>
           <b>Bittensor runtime formula · θ {(gateBar * 100).toFixed(3)}%</b>
-          <small>0.5 τ / block · 12-second blocks · rank-32 midpoint fixed for the loaded scenario</small>
+          <small>0.5 τ / block · 12-second blocks · {effectiveGateRank === 0 ? "gate off for visualization" : `rank-${effectiveGateRank} midpoint fixed for the loaded scenario`}</small>
         </div>
       </section>
 
