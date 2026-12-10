@@ -12,6 +12,7 @@ import {
   calculateTaoShare,
   DEFAULT_EMISSION_WEIGHTS,
   deriveRankGateBar,
+  estimateLpCeilingAndMaturity,
   getEmissionWeightBounds,
   resolveMinerShare,
   setEmissionWeightSlot,
@@ -326,4 +327,19 @@ test("emission weight split enforces chain v1 caps, root-off-the-top floor, and 
   assert.ok(Math.abs(lockedCore.burn - 0.20) < 1e-12);
   assert.equal(lockedCore.recycle, 0);
   assert.equal(validateEmissionWeights(lockedCore, sn51RootProp, false).valid, true);
+});
+
+test("LP ceiling helper flags young-slot disadvantage and estimates mature chain-buy gain", () => {
+  // Young subnet (e.g. SN35-like): 123.72 TAO/day at spot 0.0283 and root_prop 79.5% -> 0 chain buys now.
+  const young = estimateLpCeilingAndMaturity(123.72 / 7200, 0.0283, 0.795, 1);
+  assert.equal(young.isYoungSlot, true);
+  assert.ok(young.maxLpTaoPerDay > 123.72);
+  assert.ok(young.matureLpTaoPerDay < 30);
+  assert.ok(young.matureChainBuyTaoPerDay > 90);
+  assert.ok(young.chainBuyGainTaoPerDay > 90);
+
+  // Mature subnet (e.g. SN51-like): root_prop 13.31% -> already mature, cap binds at ~101.28 TAO/day.
+  const mature = estimateLpCeilingAndMaturity(455.52 / 7200, 0.10566725, 0.133122242, 1);
+  assert.equal(mature.isYoungSlot, false);
+  assert.ok(Math.abs(mature.maxLpTaoPerDay - 101.28) < 0.05);
 });

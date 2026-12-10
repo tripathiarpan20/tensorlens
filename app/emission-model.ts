@@ -469,6 +469,34 @@ export function calculateEmissionRouting(
   };
 }
 
+export function estimateLpCeilingAndMaturity(
+  taoPerBlock: number,
+  spotPrice: number,
+  rootProportion: number,
+  alphaEmission: number,
+  blocksPerDay = 7200,
+  matureRootProportion = 0.133,
+) {
+  const safeSpot = Math.max(spotPrice, 1e-9);
+  const safeAlpha = Math.max(0, alphaEmission);
+  const safeRoot = Math.min(1, Math.max(0, rootProportion));
+  const current = calculateEmissionRouting(taoPerBlock, safeSpot, safeRoot, safeAlpha);
+  const maxLpTaoPerDay = safeRoot * safeAlpha * safeSpot * blocksPerDay;
+  const isYoungSlot = safeRoot > matureRootProportion + 0.05;
+  const targetRoot = Math.min(safeRoot, matureRootProportion);
+  const mature = calculateEmissionRouting(taoPerBlock, safeSpot, targetRoot, safeAlpha);
+
+  return {
+    maxLpTaoPerDay,
+    isYoungSlot,
+    matureRootProportion: targetRoot,
+    matureMaxLpTaoPerDay: targetRoot * safeAlpha * safeSpot * blocksPerDay,
+    matureLpTaoPerDay: mature.liquidityTao * blocksPerDay,
+    matureChainBuyTaoPerDay: mature.chainBuyTao * blocksPerDay,
+    chainBuyGainTaoPerDay: Math.max(0, (mature.chainBuyTao - current.chainBuyTao) * blocksPerDay),
+  };
+}
+
 export function calculateMinerLiquidation(
   alphaEmission: number,
   minerFraction: number,
