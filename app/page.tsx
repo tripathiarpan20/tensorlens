@@ -26,6 +26,7 @@ import {
   calculateMinerLiquidation,
   calculateTaoShare,
   deriveRankGateBar,
+  estimateLpCeilingAndMaturity,
   getEmissionWeightBounds,
   resolveMinerShare,
   resolveSubnetEmissionWeights,
@@ -787,6 +788,13 @@ export default function Home() {
   const lpNetworkPct = BLOCK_EMISSION_TAO > 0 ? (liquidityTaoPerBlock / BLOCK_EMISSION_TAO) * 100 : 0;
   const chainBuyNetworkPct = BLOCK_EMISSION_TAO > 0 ? (chainBuyTaoPerBlock / BLOCK_EMISSION_TAO) * 100 : 0;
   const capped = alphaAfterCap + 1e-9 < alphaBeforeCap;
+  const lpMaturity = estimateLpCeilingAndMaturity(
+    taoPerBlock,
+    selectedSubnet.spotPrice,
+    selectedSubnet.rootProportion,
+    alphaRate,
+    BLOCKS_PER_DAY,
+  );
   const referenceSplitBreakdown = calculateEmissionSplitBreakdown(
     alphaRate,
     selectedSubnet.spotPrice,
@@ -885,21 +893,16 @@ export default function Home() {
         <p>Model how miner burn reshapes a subnet&apos;s TAO allocation, miner value, capped liquidity injection and chain-buy surplus — using one coherent TaoStats snapshot when connected.</p>
       </header>
 
-      <section className="selector-band" aria-label="Network theta gate visualization">
+      <section className="selector-band is-primary-selector" aria-label="Choose a subnet">
         <div>
-          <span>NETWORK THETA GATE · VISUALIZATION <em className="ownership-tag is-chain">Chain-controlled</em></span>
-          <p id="gate-description">Applies to every subnet and all three sections. The midpoint stays fixed as scenario sliders move.</p>
-          <p role="status">{effectiveGateRank === 0 ? "Gate off · burn-adjusted demand is redistributed without Hill gating."
-            : `Rank ${effectiveGateRank} midpoint · θ ${(gateBar * 100).toFixed(3)}% of burn-adjusted demand.`}</p>
-          <p>Controlled by the chain (governance/root) — subnet owners cannot change the theta gate. Changing rank here is purely for visualisation (Finney currently runs rank {defaultGateRank}, compiled default 32).</p>
+          <span><strong>CHOOSE A SUBNET</strong></span>
+          <p>The model includes {modelSubnets.length} eligible pools; every burn change renormalizes the complete network.</p>
         </div>
         <label>
-          <span className="sr-only">Theta gate rank</span>
-          <select value={effectiveGateRank} aria-describedby="gate-description"
-            onChange={(event) => setGateRank(Number(event.target.value))}>
-            <option value={0}>Gate off</option>
-            {Array.from({ length: availableGateRanks }, (_, index) => index + 1).map((rank) => (
-              <option value={rank} key={rank}>Rank {rank}{rank === defaultGateRank ? " · Finney default" : ""}</option>
+          <span className="sr-only">Subnet</span>
+          <select value={selectedNetuid} onChange={(event) => selectSubnet(Number(event.target.value))}>
+            {enabledSubnets.map((subnet) => (
+              <option value={subnet.netuid} key={subnet.netuid}>SN{subnet.netuid} · {subnet.name}</option>
             ))}
           </select>
         </label>
@@ -919,16 +922,21 @@ export default function Home() {
           : "These bundled values are for offline display only. Enter a TaoStats key below and choose Load live before comparing emissions."}</p>
       </div>
 
-      <section className="selector-band">
+      <section className="selector-band is-secondary-selector" aria-label="Network theta gate visualization">
         <div>
-          <span>CHOOSE A SUBNET</span>
-          <p>The model includes {modelSubnets.length} eligible pools; every burn change renormalizes the complete network.</p>
+          <span>NETWORK THETA GATE · VISUALIZATION <em className="ownership-tag is-chain">Chain-controlled</em></span>
+          <p id="gate-description">Applies to every subnet and all three sections. The midpoint stays fixed as scenario sliders move.</p>
+          <p role="status">{effectiveGateRank === 0 ? "Gate off · burn-adjusted demand is redistributed without Hill gating."
+            : `Rank ${effectiveGateRank} midpoint · θ ${(gateBar * 100).toFixed(3)}% of burn-adjusted demand.`}</p>
+          <p>Controlled by the chain (governance/root) — subnet owners cannot change the theta gate. Changing rank here is purely for visualisation (Finney currently runs rank {defaultGateRank}, compiled default 32).</p>
         </div>
         <label>
-          <span className="sr-only">Subnet</span>
-          <select value={selectedNetuid} onChange={(event) => selectSubnet(Number(event.target.value))}>
-            {enabledSubnets.map((subnet) => (
-              <option value={subnet.netuid} key={subnet.netuid}>SN{subnet.netuid} · {subnet.name}</option>
+          <span className="sr-only">Theta gate rank</span>
+          <select value={effectiveGateRank} aria-describedby="gate-description"
+            onChange={(event) => setGateRank(Number(event.target.value))}>
+            <option value={0}>Gate off</option>
+            {Array.from({ length: availableGateRanks }, (_, index) => index + 1).map((rank) => (
+              <option value={rank} key={rank}>Rank {rank}{rank === defaultGateRank ? " · Finney default" : ""}</option>
             ))}
           </select>
         </label>
@@ -1219,6 +1227,21 @@ export default function Home() {
               <div><span>PRICE-NEUTRAL LP TAO / DAY</span><b>{compactTao(liquidityTaoPerDay)}</b></div>
             </div>
             <p className="cap-note">The LP portion is paired with newly minted α_in. Net pressure assumes miners immediately liquidate 100% of their post-burn alpha emission ({(minerShare * 100).toFixed(1)}% miner slot) at the displayed spot price.</p>
+            <details className="lp-helper">
+              <summary>Why LP TAO is fixed &amp; how owners reduce it</summary>
+              <p>
+                LP ceiling = <code>root_prop × α_rate × spot × 7,200</code> = <strong>{compactTao(lpMaturity.maxLpTaoPerDay)}/day</strong> (at {(selectedSubnet.rootProportion * 100).toFixed(2)}% root_prop, {(selectedSubnet.totalAlpha / 1_000_000).toFixed(2)}M α issued).
+                {" "}
+                {lpMaturity.isYoungSlot
+                  ? <>Young slot disadvantage: at a mature {(lpMaturity.matureRootProportion * 100).toFixed(1)}% root_prop (~6.6M α), LP TAO would drop to <strong>{compactTao(lpMaturity.matureLpTaoPerDay)}/day</strong> and Gross Chain Buys would reach <strong>{compactTao(lpMaturity.matureChainBuyTaoPerDay)}/day</strong> ({compactSignedTao(lpMaturity.chainBuyGainTaoPerDay)}).</>
+                  : <>Mature slot: LP TAO already sits near the mature floor; every extra TAO above {compactTao(lpMaturity.maxLpTaoPerDay)}/day routes 100% into Gross Chain Buys.</>}
+              </p>
+              <ul>
+                <li><strong>Prefer <code>burn</code> over <code>recycle</code>:</strong> burned α stays in <code>alpha_issuance</code> so <code>root_prop</code> (and LP TAO) decays as fast as possible; recycled α slows that decay.</li>
+                <li><strong>Keep Miner burn (<code>MinerBurned</code>) at 0% above cap:</strong> LP absorbs the first {compactTao(lpMaturity.maxLpTaoPerDay)}/day; 100% of additional TAO emission becomes Gross Chain Buys.</li>
+                <li><strong>Lower the <code>miner</code> slot toward 33%:</strong> doesn&apos;t shrink today&apos;s LP cap, but cuts miner sell pressure without losing TAO emission share.</li>
+              </ul>
+            </details>
           </aside>
         </div>
       </section>

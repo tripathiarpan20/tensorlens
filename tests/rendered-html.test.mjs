@@ -50,6 +50,12 @@ test("server-renders the Tensor Lens emissions dashboard", async () => {
   assert.match(html, /purely for visualisation/i);
   assert.match(html, /controlled by the chain/i);
   assert.match(html, /subnet owner/i);
+  assert.match(html, /<strong>CHOOSE A SUBNET<\/strong>/);
+  assert.ok(
+    html.indexOf("CHOOSE A SUBNET") < html.indexOf("NETWORK THETA GATE"),
+    "CHOOSE A SUBNET should appear before NETWORK THETA GATE",
+  );
+  assert.match(html, /Why LP TAO is fixed.*reduce it/i);
   assert.doesNotMatch(html, /\$\$[0-9]/);
   assert.match(html, /value="51" selected="">SN<!-- -->51<!-- --> · <!-- -->lium\.io/);
   assert.match(html, /TaoStats|TAOSTATS CONNECTION/);
