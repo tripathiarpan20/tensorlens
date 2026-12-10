@@ -40,10 +40,15 @@ gate, daily USD value, and the root-proportion alpha injection cap.
   bidirectionally linked.
 - Maintain the documented normalization order: EMA demand share, miner-burn
   scaling, Hill gate, then enabled-subnet redistribution.
-- Build a live scenario from the same request's subnet, pool, pruning/moving
-  price, and TAO-price feeds. Never mix historical EMA values with live flags.
-- Hold the fetched rank-32 gate midpoint fixed while a user moves a scenario
-  slider; a refresh may derive a new midpoint from the refreshed network.
+- Build a live scenario from the same request's subnet metrics, pool,
+  deregistration/moving-price, hyperparameter, identity, and TAO-price feeds
+  on `https://api.taostats.io/v1/*`. Never mix historical EMA values with live
+  flags.
+- Hold the fetched rank-48 gate midpoint fixed while a user moves a scenario
+  slider (`EmissionBarRank = 48` on Finney mainnet); a refresh may derive a new
+  midpoint from the refreshed network.
+- Use each subnet's live `miner_share` emission weight when available, falling
+  back to the historical `0.41` default when absent.
 - Compute capped alpha injection as
   `min(tao_in / spot_price, root_proportion * alpha_emission_rate)`.
 - Use 7,200 blocks per day for 12-second block modelling unless the network

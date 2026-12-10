@@ -74,20 +74,24 @@ Implementation: `app/emission-model.ts`.
 ### Gate
 
 - Hill exponent `h`: 3.
-- Live midpoint `theta`: the 32nd-highest positive burn-adjusted demand share
-  in the freshly loaded network.
+- Live midpoint `theta`: the 48th-highest positive burn-adjusted demand share
+  in the freshly loaded network (`EmissionBarRank = 48` on Finney mainnet since
+  block `9,571,333` on 2026-11-23; compiled runtime default is 32).
 - The midpoint is fixed while a user moves scenario sliders, matching the
   intended between-update behaviour.
 - A new live refresh may derive a new midpoint.
 
-Implementation constants: `LIVE_GATE_RANK` and `LIVE_GATE_EXPONENT` in
+Implementation constants: `LIVE_GATE_RANK` (48) and `LIVE_GATE_EXPONENT` (3) in
 `app/taostats-snapshot.ts`.
 
 ### Emission and value assumptions
 
 - Block TAO emission: `0.5 TAO`.
 - Modelled blocks per day: `7,200` (12-second blocks).
-- Miner share of participant alpha emission: `41%`.
+- Miner share of participant alpha emission: per-subnet `miner_share` from the
+  subnet's `[burn, recycle, owner, validator, miner]` emission weight vector
+  (on-chain v1 floor `33%`), defaulting to the historical `41%` when unset or in
+  bundled fallback data.
 - Subnet alpha emission rate is halving-aware through
   `alphaEmissionRate(totalAlpha)`.
 
@@ -97,12 +101,12 @@ Current value equations:
 tao_per_block = final_share * 0.5
 
 miner_usd_per_day =
-  0.41 * (1 - burn) * alpha_emission_rate
+  miner_share * (1 - burn) * alpha_emission_rate
   * spot_price_TAO_per_alpha * TAO_USD * 7,200
 
 tao_usd_per_day = tao_per_block * TAO_USD * 7,200
 
-net_usd_per_day = miner_usd_per_day - tao_usd_per_day
+gross_gap_usd_per_day = tao_usd_per_day - miner_usd_per_day
 ```
 
 Current alpha cap equations:
@@ -158,13 +162,16 @@ The UI sends a stateless `POST` to `/api/taostats/snapshot` with:
 { "apiKey": "entered-in-the-local-page" }
 ```
 
-The server route concurrently calls these documented TaoStats REST endpoints:
+The server route concurrently calls these documented TaoStats REST endpoints
+(migrated from the retired `/api/*/v1` routes):
 
 ```text
-/api/subnet/latest/v1?limit=200&order=netuid_asc
-/api/dtao/pool/latest/v1?limit=200&order=netuid_asc
-/api/subnet/pruning/latest/v1?limit=200&order=netuid_asc
-/api/price/latest/v1?asset=tao
+/v1/subnets/metrics?limit=200&order_by=netuid&order_dir=asc
+/v1/subnets/pools?limit=200&order_by=netuid&order_dir=asc
+/v1/subnets/deregistrations?limit=200
+/v1/subnets/hyperparameters?limit=200
+/v1/subnets/identities?limit=200
+/v1/price?asset=tao
 ```
 
 Base URL: `https://api.taostats.io`.
@@ -181,28 +188,31 @@ still exists but is no longer used by the page's primary Load live flow.
 
 ### Live field mapping
 
-- `price_ema`: `pruning.moving_price / 1e9`;
-- miner burn: `subnet.incentive_burn`, clamped to `[0, 1]`;
-- spot price: `pool.price`;
-- root proportion: `pool.root_prop`;
-- total alpha: `pool.total_alpha / 1e9`;
-- total TAO: `pool.total_tao / 1e9`;
-- emission flag: `pool.subnet_emission_enabled`;
-- TAO/USD: first row from `/api/price/latest/v1?asset=tao`.
+- `price_ema`: `deregistrations.moving_price / 2^32` (raw `I96F32` fixed-point bits);
+- miner burn: `metrics.incentive_burn`, clamped to `[0, 1]`;
+- miner emission share: `metrics.miner_share`, clamped to `[0, 1]` (defaults to `0.41` when null/absent);
+- spot price: `pools.price`;
+- root proportion: `pools.root_prop`;
+- total alpha: `pools.total_alpha / 1e9`;
+- total TAO: `pools.tao_in_pool / 1e9`;
+- emission flag: `pools.subnet_emission_enabled`;
+- subnet name: `identities.subnet_name` (ignoring `"Unknown"`, fallback `Subnet <netuid>`);
+- TAO/USD: first row from `/v1/price?asset=tao`.
 
 Live eligibility currently requires all of the following:
 
 - `netuid > 0`;
 - a non-null registration block;
-- `subtoken_enabled === true`;
-- `registration_allowed === true`;
-- matching pool and pruning rows;
+- `hyperparameters.subnet_is_active === true`;
+- `hyperparameters.registration_allowed === true`;
+- matching pool and deregistration rows;
 - positive spot price and a non-negative moving price.
 
-The snapshot reports `blockMin` and `blockMax` across the subnet, pool, and
-pruning feeds. The four latest endpoints are requested together but are not an
-atomic archive read, so they can span several blocks. The UI deliberately shows
-the block range rather than claiming a single exact block.
+The snapshot reports `blockMin` and `blockMax` across the metrics, pool,
+deregistration, and hyperparameter feeds. The latest endpoints are requested
+together but are not an atomic archive read, so they can span several blocks.
+The UI deliberately shows the block range rather than claiming a single exact
+block.
 
 ### Last observed live reconciliation
 

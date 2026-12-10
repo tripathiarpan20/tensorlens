@@ -1,4 +1,11 @@
 
+## 2026-12-10 — Rank-48 gate, per-subnet miner share, and TaoStats v1 migration
+
+- Updated the default Hill emission gate rank from 32 to 48 to match Finney mainnet (`EmissionBarRank = 48` since block 9,571,333) and corrected the UI copy to reflect active rank mode rather than demand-mass quantile mode.
+- Replaced hardcoded `0.41` miner liquidation share with per-subnet `minerShare` (defaulting to `0.41` when unset or in bundled historical fallback data) and surfaced `MINER EMISSION SHARE` in sections 01 and 03.
+- Migrated `app/api/taostats/snapshot/route.ts` and `app/taostats-snapshot.ts` from retired `/api/*/v1` routes (HTTP 410) to documented `/v1/subnets/{metrics,pools,deregistrations,hyperparameters,identities}` and `/v1/price` routes, including `I96F32` `moving_price` decoding and `miner_share` parsing.
+- Refreshed `BITTENSOR_EMISSIONS.md`, `AGENTS.md`, `HANDOFF.md`, and `README.md` against the live Bittensor emissions docs and Finney state.
+
 ## 2026-09-05 — Synced section 3 controls
 
 - Added miner burn and TAO emission sliders to section 3 using the same values, ranges and change handlers as section 1.

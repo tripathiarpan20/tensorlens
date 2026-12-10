@@ -7,6 +7,7 @@ import {
   EMA_CAPTURE as FALLBACK_EMA_CAPTURE,
   GATE_BAR as FALLBACK_GATE_BAR,
   GATE_EXPONENT as FALLBACK_GATE_EXPONENT,
+  GATE_RANK as FALLBACK_GATE_RANK,
   LIVE_BLOCK as FALLBACK_LIVE_BLOCK,
   LIVE_CAPTURE as FALLBACK_LIVE_CAPTURE,
   MINER_FRACTION,
@@ -23,6 +24,7 @@ import {
   calculateMinerLiquidation,
   calculateTaoShare,
   deriveRankGateBar,
+  resolveMinerShare,
   solveBurnForShare,
 } from "./emission-model";
 import type { LiveSnapshot } from "./taostats-snapshot";
@@ -47,7 +49,7 @@ function surfaceValue(
   if (mode === "alpha") return routing.alphaIn * BLOCKS_PER_DAY;
   const minerLiquidation = calculateMinerLiquidation(
     alphaRate,
-    MINER_FRACTION,
+    resolveMinerShare(subnet.minerShare, MINER_FRACTION),
     burn,
     subnet.spotPrice,
   );
@@ -512,7 +514,7 @@ function Slider({
 export default function Home() {
   const [selectedNetuid, setSelectedNetuid] = useState(10);
   const [snapshot, setSnapshot] = useState<LiveSnapshot | null>(null);
-  const [gateRank, setGateRank] = useState(32);
+  const [gateRank, setGateRank] = useState(FALLBACK_GATE_RANK);
   const modelSubnets = snapshot?.subnets ?? FALLBACK_SUBNETS;
   const enabledSubnets = useMemo(
     () => modelSubnets.filter((subnet) => subnet.emissionEnabled),
@@ -521,12 +523,13 @@ export default function Home() {
   const availableGateRanks = Math.max(1, modelSubnets.filter(
     (subnet) => subnet.emaPrice > 0 && subnet.minerBurned < 1,
   ).length);
+  const defaultGateRank = snapshot?.gateRank ?? FALLBACK_GATE_RANK;
   const effectiveGateRank = gateRank === 0 ? 0 : Math.min(gateRank, availableGateRanks);
   // Derive from the loaded network, never the moving burn or price scenario.
   const gateBar = useMemo(() => effectiveGateRank === 0 ? 0
-    : effectiveGateRank === 32 ? snapshot?.gateBar ?? FALLBACK_GATE_BAR
+    : effectiveGateRank === defaultGateRank ? snapshot?.gateBar ?? FALLBACK_GATE_BAR
     : deriveRankGateBar(modelSubnets, effectiveGateRank),
-  [effectiveGateRank, modelSubnets, snapshot]);
+  [defaultGateRank, effectiveGateRank, modelSubnets, snapshot]);
   const gateExponent = snapshot?.gateExponent ?? FALLBACK_GATE_EXPONENT;
   const taoUsdRate = snapshot?.taoUsd ?? FALLBACK_TAO_USD;
   const referenceSubnet = useMemo(
@@ -566,10 +569,11 @@ export default function Home() {
   const sharePercent = taoShare * 100;
   const maxSharePercent = maxShare * 100;
   const alphaRate = alphaEmissionRate(selectedSubnet.totalAlpha);
+  const minerShare = resolveMinerShare(selectedSubnet.minerShare, MINER_FRACTION);
   const taoPerBlock = taoShare * BLOCK_EMISSION_TAO;
   const minerLiquidation = calculateMinerLiquidation(
     alphaRate,
-    MINER_FRACTION,
+    minerShare,
     burn,
     selectedSubnet.spotPrice,
   );
@@ -666,7 +670,7 @@ export default function Home() {
           <p id="gate-description">Applies to every subnet and all three sections. The midpoint stays fixed as scenario sliders move.</p>
           <p role="status">{effectiveGateRank === 0 ? "Gate off · burn-adjusted demand is redistributed without Hill gating."
             : `Rank ${effectiveGateRank} midpoint · θ ${(gateBar * 100).toFixed(3)}% of burn-adjusted demand.`}</p>
-          <p>Rank is a modeling override; the runtime uses a demand-mass threshold that lands near rank 32 by default.</p>
+          <p>Finney mainnet uses rank mode at rank {defaultGateRank} (EmissionBarRank = {defaultGateRank}; compiled default 32). Select another rank to test alternate gate midpoints.</p>
         </div>
         <label>
           <span className="sr-only">Theta gate rank</span>
@@ -674,7 +678,7 @@ export default function Home() {
             onChange={(event) => setGateRank(Number(event.target.value))}>
             <option value={0}>Gate off</option>
             {Array.from({ length: availableGateRanks }, (_, index) => index + 1).map((rank) => (
-              <option value={rank} key={rank}>Rank {rank}{rank === 32 ? " · default" : ""}</option>
+              <option value={rank} key={rank}>Rank {rank}{rank === defaultGateRank ? " · Finney default" : ""}</option>
             ))}
           </select>
         </label>
@@ -814,10 +818,11 @@ export default function Home() {
               <div><span>MINER LIQUIDATION / DAY</span><b>{compactLiquidationTao(minerLiquidationTaoPerDay)}</b></div>
               <div><span>GROSS CHAIN BUY VALUE / DAY</span><b>{compactUsd(chainBuyUsdPerDay)}</b></div>
               <div><span>MINER LIQUIDATION VALUE / DAY</span><b>{compactLiquidationUsd(minerUsd)}</b></div>
+              <div><span>MINER EMISSION SHARE</span><b>{(minerShare * 100).toFixed(1)}%</b></div>
               <div><span>TOTAL TAO ALLOCATION / DAY</span><b>{compactTao(totalTaoPerDay)}</b></div>
               <div><span>PRICE-NEUTRAL LP TAO / DAY</span><b>{compactTao(liquidityTaoPerDay)}</b></div>
             </div>
-            <p className="cap-note">The LP portion is paired with newly minted α_in. Net pressure assumes miners immediately liquidate 100% of their post-burn alpha emission at the displayed spot price.</p>
+            <p className="cap-note">The LP portion is paired with newly minted α_in. Net pressure assumes miners immediately liquidate 100% of their post-burn alpha emission ({(minerShare * 100).toFixed(1)}% miner slot) at the displayed spot price.</p>
           </aside>
         </div>
       </section>
@@ -924,6 +929,7 @@ export default function Home() {
             </div>
             <div className="metric-pair">
               <div><span>MINER LIQUIDATION VALUE / DAY</span><b>{compactUsd(minerUsd)}</b></div>
+              <div><span>MINER EMISSION SHARE</span><b>{(minerShare * 100).toFixed(1)}%</b></div>
               <div><span>GROSS TAO ALLOCATION VALUE / DAY</span><b>{compactUsd(taoUsd)}</b></div>
               <div><span>TAO / BLOCK</span><b>{taoPerBlock.toFixed(5)} τ</b></div>
               <div><span>{priceEnabled && validTargetPrice && scaleEma ? "SCENARIO EMA PRICE" : "EMA PRICE"}</span><b>{selectedSubnet.emaPrice.toFixed(6)}</b></div>
@@ -963,7 +969,7 @@ export default function Home() {
           <article>
             <span>05 · NET PRESSURE</span>
             <code>tao_net = tao_buy − (miner α × price)</code>
-            <p>Section one shows the market-impact view by subtracting the TAO value of 100% miner liquidation from chain buys.</p>
+            <p>Section one shows the market-impact view by subtracting 100% liquidation of each subnet&apos;s post-burn miner slot (default 41%, or the subnet&apos;s live emission weight) from chain buys.</p>
           </article>
           <article>
             <span>06 · RECONCILIATION</span>
@@ -977,7 +983,7 @@ export default function Home() {
         <div>
           <span>MARKET SNAPSHOT</span>
           <b>{snapshot ? `TaoStats live · block ${snapshot.blockMin.toLocaleString()}–${snapshot.blockMax.toLocaleString()}` : `Bundled fallback · block ${FALLBACK_LIVE_BLOCK.toLocaleString()}`}</b>
-          <small>{shortDate(snapshot?.capturedAt ?? FALLBACK_LIVE_CAPTURE)} · moving prices, burns, eligibility, enablement and pools fetched together</small>
+          <small>{shortDate(snapshot?.capturedAt ?? FALLBACK_LIVE_CAPTURE)} · moving prices, burns, emission weights, eligibility, enablement and pools fetched together</small>
         </div>
         <div>
           <span>EMA + BURN BASELINE</span>
@@ -1026,7 +1032,7 @@ export default function Home() {
         </div>
         <div className="api-key-actions">
           <p className={`api-key-status ${apiKeyStatus}`} aria-live="polite">
-            {apiKeyStatus === "loading" && "Loading four live TaoStats feeds…"}
+            {apiKeyStatus === "loading" && "Loading live TaoStats feeds…"}
             {apiKeyStatus === "live" && snapshot && `Live · blocks ${snapshot.blockMin.toLocaleString()}–${snapshot.blockMax.toLocaleString()}`}
             {apiKeyStatus === "invalid" && (apiKeyMessage || "Key invalid or TaoStats unreachable")}
             {apiKeyStatus === "idle" && (snapshot ? "Snapshot retained · reload to refresh" : "Held in memory only · never stored")}

@@ -9,8 +9,9 @@ import {
   calculateMinerLiquidation,
   calculateTaoShare,
   deriveRankGateBar,
+  resolveMinerShare,
 } from "../app/emission-model.ts";
-import { buildLiveSnapshot } from "../app/taostats-snapshot.ts";
+import { buildLiveSnapshot, LIVE_GATE_RANK } from "../app/taostats-snapshot.ts";
 
 function point(netuid, emaPrice, minerBurned = 0) {
   return {
@@ -54,6 +55,14 @@ test("miner liquidation converts all post-burn miner alpha to TAO at spot", () =
   const liquidation = calculateMinerLiquidation(1, 0.41, 0.25, 2);
   assert.equal(liquidation.minerAlpha, 0.3075);
   assert.equal(liquidation.minerTao, 0.615);
+
+  const customMinerSlot = calculateMinerLiquidation(1, resolveMinerShare(0.33), 0, 2);
+  assert.equal(customMinerSlot.minerAlpha, 0.33);
+  assert.equal(customMinerSlot.minerTao, 0.66);
+  assert.equal(resolveMinerShare(undefined), 0.41);
+  assert.equal(resolveMinerShare(null), 0.41);
+  assert.equal(resolveMinerShare(1.5), 1);
+  assert.equal(resolveMinerShare(-0.2), 0);
 });
 
 test("changing one subnet burn renormalizes every subnet", () => {
@@ -74,10 +83,10 @@ test("changing one subnet burn renormalizes every subnet", () => {
 });
 
 test("rank gate uses the requested burn-adjusted demand rank", () => {
-  const subnets = Array.from({ length: 33 }, (_, index) => point(index + 1, 33 - index));
-  const bar = deriveRankGateBar(subnets, 32);
+  const subnets = Array.from({ length: 50 }, (_, index) => point(index + 1, 50 - index));
+  const bar = deriveRankGateBar(subnets, 48);
   const total = subnets.reduce((sum, subnet) => sum + subnet.emaPrice, 0);
-  assert.ok(Math.abs(bar - 2 / total) < Number.EPSILON);
+  assert.ok(Math.abs(bar - 3 / total) < Number.EPSILON);
 });
 
 test("rank overrides and gate-off redistribute the full network and preserve burn inversion", () => {
@@ -95,35 +104,45 @@ test("rank overrides and gate-off redistribute the full network and preserve bur
   assert.ok(allocations[1][2] < allocations[3][2]);
 });
 
-test("TaoStats records become one normalized live model snapshot", () => {
-  const records = Array.from({ length: 33 }, (_, index) => {
+test("TaoStats v1 records become one normalized live model snapshot", () => {
+  const I96F32 = 2 ** 32;
+  const records = Array.from({ length: 50 }, (_, index) => {
     const id = index + 1;
     return {
       subnet: {
         netuid: id,
         block_number: 100,
-        timestamp: "2026-09-04T08:00:00Z",
+        timestamp: "2026-12-10T08:00:00Z",
         registration_block_number: 10,
-        subtoken_enabled: true,
-        registration_allowed: true,
         incentive_burn: id === 1 ? "0.25" : "0",
+        miner_share: id === 1 ? "0.33" : id === 2 ? "0.52" : null,
+      },
+      hyperparameters: {
+        netuid: id,
+        block_number: 103,
+        timestamp: "2026-12-10T08:00:36Z",
+        subnet_is_active: true,
+        registration_allowed: true,
+      },
+      identities: {
+        netuid: id,
+        subnet_name: id === 1 ? "Apex" : "Unknown",
       },
       pool: {
         netuid: id,
         block_number: 101,
-        timestamp: "2026-09-04T08:00:12Z",
-        name: `Subnet ${id}`,
+        timestamp: "2026-12-10T08:00:12Z",
         price: "0.1",
         root_prop: "0.2",
         total_alpha: "2000000000000000",
-        total_tao: "50000000000000",
+        tao_in_pool: "50000000000000",
         subnet_emission_enabled: true,
       },
       pruning: {
         netuid: id,
         block_number: 102,
-        timestamp: "2026-09-04T08:00:24Z",
-        moving_price: String((34 - id) * 1_000_000_000),
+        timestamp: "2026-12-10T08:00:24Z",
+        moving_price: String(Math.round(((51 - id) / 100) * I96F32)),
       },
     };
   });
@@ -132,16 +151,27 @@ test("TaoStats records become one normalized live model snapshot", () => {
     subnet: { data: records.map((record) => record.subnet) },
     pool: { data: records.map((record) => record.pool) },
     pruning: { data: records.map((record) => record.pruning) },
-    price: { data: [{ price: "230.5", last_updated: "2026-09-04T08:00:00Z" }] },
+    hyperparameters: { data: records.map((record) => record.hyperparameters) },
+    identities: { data: records.map((record) => record.identities) },
+    price: { data: [{ price: "230.5", created_at: "2026-12-10T08:00:00Z" }] },
   });
 
-  assert.equal(snapshot.subnets.length, 33);
+  assert.equal(LIVE_GATE_RANK, 48);
+  assert.equal(snapshot.gateRank, 48);
+  assert.equal(snapshot.subnets.length, 50);
+  assert.equal(snapshot.subnets[0].name, "Apex");
+  assert.equal(snapshot.subnets[1].name, "Subnet 2");
   assert.equal(snapshot.subnets[0].minerBurned, 0.25);
+  assert.equal(snapshot.subnets[0].minerShare, 0.33);
+  assert.equal(snapshot.subnets[1].minerShare, 0.52);
+  assert.equal(snapshot.subnets[2].minerShare, 0.41);
+  assert.ok(Math.abs(snapshot.subnets[0].emaPrice - 0.5) < 1e-6);
   assert.equal(snapshot.subnets[0].totalAlpha, 2_000_000);
+  assert.equal(snapshot.subnets[0].totalTao, 50_000);
   assert.equal(snapshot.taoUsd, 230.5);
   assert.equal(snapshot.blockMin, 100);
-  assert.equal(snapshot.blockMax, 102);
-  assert.ok(snapshot.gateBar > 0);
+  assert.equal(snapshot.blockMax, 103);
+  assert.equal(snapshot.gateBar, deriveRankGateBar(snapshot.subnets, 48));
 });
 
 
