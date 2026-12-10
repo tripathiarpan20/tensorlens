@@ -308,4 +308,22 @@ test("emission weight split enforces chain v1 caps, root-off-the-top floor, and 
   const clamped = setEmissionWeightSlot(DEFAULT_EMISSION_WEIGHTS, "validator", 0.10, 0.90, false);
   assert.equal(validateEmissionWeights(clamped, 0.90, false).valid, true);
   assert.ok(clamped.validator > 0.41 * 0.90);
+
+  // Locking slots pins them exactly so paired edits never drift.
+  const pairedEdit = setEmissionWeightSlot(sn51Weights, "owner", 0.15, sn51RootProp, false, ["miner"]);
+  assert.ok(Math.abs(pairedEdit.miner - 0.60) < 1e-12);
+  assert.ok(Math.abs(pairedEdit.owner - 0.15) < 1e-12);
+  assert.ok(Math.abs(pairedEdit.validator - 0.25) < 1e-12);
+  assert.equal(pairedEdit.burn, 0);
+  assert.equal(pairedEdit.recycle, 0);
+  assert.equal(validateEmissionWeights(pairedEdit, sn51RootProp, false).valid, true);
+
+  // Locking owner + validator routes freed miner emission into burn/recycle without drifting owner/validator.
+  const lockedCore = setEmissionWeightSlot(sn51Weights, "miner", 0.40, sn51RootProp, false, ["owner", "validator", "recycle"]);
+  assert.ok(Math.abs(lockedCore.owner - 0.09) < 1e-12);
+  assert.ok(Math.abs(lockedCore.validator - 0.31) < 1e-12);
+  assert.ok(Math.abs(lockedCore.miner - 0.40) < 1e-12);
+  assert.ok(Math.abs(lockedCore.burn - 0.20) < 1e-12);
+  assert.equal(lockedCore.recycle, 0);
+  assert.equal(validateEmissionWeights(lockedCore, sn51RootProp, false).valid, true);
 });

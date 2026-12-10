@@ -191,7 +191,11 @@ export function setEmissionWeightSlot(
   targetValue: number,
   rootProportion: number,
   leased = false,
+  lockedSlots: Iterable<EmissionWeightSlot> = [],
 ): EmissionWeights {
+  const locked = new Set(lockedSlots);
+  locked.delete(slot);
+
   const next: EmissionWeights = { ...current };
   const gamma = clamp(current.gamma, 0, 1);
   next.gamma = gamma;
@@ -219,30 +223,52 @@ export function setEmissionWeightSlot(
     miner: Math.max(minerMin, budget - ownerMin - validatorMin),
   };
 
+  for (const key of locked) {
+    mins[key] = next[key];
+    maxs[key] = next[key];
+  }
+
+  // Respect locked burn/recycle sibling cap before setting target slot.
+  if (slot === "burn" && locked.has("recycle")) {
+    maxs.burn = Math.max(0, Math.min(maxs.burn, maxBurnRecycle - next.recycle));
+  } else if (slot === "recycle" && locked.has("burn")) {
+    maxs.recycle = Math.max(0, Math.min(maxs.recycle, maxBurnRecycle - next.burn));
+  }
+
   const desired = clamp(Number.isFinite(targetValue) ? targetValue : next[slot], mins[slot], maxs[slot]);
   next[slot] = desired;
 
-  if (slot === "burn" && next.burn + next.recycle > maxBurnRecycle) {
+  if (slot === "burn" && !locked.has("recycle") && next.burn + next.recycle > maxBurnRecycle) {
     next.recycle = Math.max(0, maxBurnRecycle - next.burn);
-  } else if (slot === "recycle" && next.burn + next.recycle > maxBurnRecycle) {
+  } else if (slot === "recycle" && !locked.has("burn") && next.burn + next.recycle > maxBurnRecycle) {
     next.burn = Math.max(0, maxBurnRecycle - next.recycle);
   }
 
   for (const key of ["burn", "recycle", "owner", "validator", "miner"] as EmissionWeightSlot[]) {
-    if (key !== slot) next[key] = clamp(next[key], mins[key], maxs[key]);
+    if (key !== slot && !locked.has(key)) next[key] = clamp(next[key], mins[key], maxs[key]);
   }
   if (next.burn + next.recycle > maxBurnRecycle) {
-    const excess = next.burn + next.recycle - maxBurnRecycle;
-    const takeBurn = Math.min(next.burn, excess);
-    next.burn -= takeBurn;
-    next.recycle = Math.max(0, next.recycle - (excess - takeBurn));
+    let excess = next.burn + next.recycle - maxBurnRecycle;
+    if (slot !== "burn" && !locked.has("burn")) {
+      const take = Math.min(next.burn, excess);
+      next.burn -= take;
+      excess -= take;
+    }
+    if (slot !== "recycle" && !locked.has("recycle") && excess > 0) {
+      const take = Math.min(next.recycle, excess);
+      next.recycle -= take;
+    }
   }
 
   const currentSum = next.burn + next.recycle + next.owner + next.validator + next.miner;
   let residual = budget - currentSum;
 
-  const coreOthers = (["owner", "validator", "miner"] as EmissionWeightSlot[]).filter((key) => key !== slot);
-  const burnRecycleOthers = (["burn", "recycle"] as EmissionWeightSlot[]).filter((key) => key !== slot);
+  const coreOthers = (["owner", "validator", "miner"] as EmissionWeightSlot[]).filter(
+    (key) => key !== slot && !locked.has(key),
+  );
+  const burnRecycleOthers = (["burn", "recycle"] as EmissionWeightSlot[]).filter(
+    (key) => key !== slot && !locked.has(key),
+  );
 
   if (residual < 0) {
     residual = distributeDelta(next, burnRecycleOthers, residual, mins, maxs);
@@ -251,12 +277,16 @@ export function setEmissionWeightSlot(
     residual = distributeDelta(next, coreOthers, residual, mins, maxs);
     if (residual > 1e-12 && burnRecycleOthers.length) {
       const burnRecycleRoom = Math.max(0, maxBurnRecycle - (next.burn + next.recycle));
-      const dynamicMaxs: Record<EmissionWeightSlot, number> = {
-        ...maxs,
-        burn: Math.min(maxs.burn, next.burn + burnRecycleRoom),
-        recycle: Math.min(maxs.recycle, next.recycle + burnRecycleRoom),
-      };
-      residual = distributeDelta(next, burnRecycleOthers, Math.min(residual, burnRecycleRoom), mins, dynamicMaxs);
+      if (burnRecycleRoom > 1e-12) {
+        const dynamicMaxs: Record<EmissionWeightSlot, number> = {
+          ...maxs,
+          burn: Math.min(maxs.burn, next.burn + burnRecycleRoom),
+          recycle: Math.min(maxs.recycle, next.recycle + burnRecycleRoom),
+        };
+        const applied = Math.min(residual, burnRecycleRoom);
+        const leftover = distributeDelta(next, burnRecycleOthers, applied, mins, dynamicMaxs);
+        residual -= applied - leftover;
+      }
     }
   }
 

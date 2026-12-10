@@ -533,6 +533,96 @@ function Slider({
   );
 }
 
+function SplitSlotControl({
+  label,
+  valuePercent,
+  minPercent,
+  maxPercent,
+  ruleText,
+  locked,
+  onToggleLock,
+  onChange,
+}: {
+  label: string;
+  valuePercent: number;
+  minPercent: number;
+  maxPercent: number;
+  ruleText: string;
+  locked: boolean;
+  onToggleLock: () => void;
+  onChange: (percent: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const formatted = valuePercent.toFixed(1);
+  const commitDraft = () => {
+    if (draft === null) return;
+    const parsed = Number(draft);
+    setDraft(null);
+    if (Number.isFinite(parsed)) onChange(parsed);
+  };
+
+  return (
+    <div className={`split-slider ${locked ? "is-locked" : ""}`}>
+      <div className="split-slider-head">
+        <span>{label}</span>
+        <div className="split-slot-actions">
+          <label className="split-num-wrap">
+            <span className="sr-only">{label} percentage</span>
+            <input
+              type="number"
+              min={minPercent}
+              max={maxPercent}
+              step={0.1}
+              value={draft ?? formatted}
+              onFocus={() => setDraft(formatted)}
+              onChange={(event) => {
+                const raw = event.target.value;
+                setDraft(raw);
+                const parsed = Number(raw);
+                if (raw.trim() !== "" && Number.isFinite(parsed) && parsed >= minPercent && parsed <= maxPercent) {
+                  onChange(parsed);
+                }
+              }}
+              onBlur={commitDraft}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  commitDraft();
+                  event.currentTarget.blur();
+                } else if (event.key === "Escape") {
+                  setDraft(null);
+                  event.currentTarget.blur();
+                }
+              }}
+            />
+            <em>%</em>
+          </label>
+          <button
+            type="button"
+            className={`split-lock-btn ${locked ? "is-locked" : ""}`}
+            aria-pressed={locked}
+            onClick={onToggleLock}
+          >
+            {locked ? "Locked" : "Lock"}
+          </button>
+        </div>
+      </div>
+      <input
+        type="range"
+        aria-label={label}
+        min={minPercent}
+        max={maxPercent}
+        step={0.1}
+        value={Number(formatted)}
+        onChange={(event) => {
+          setDraft(null);
+          onChange(Number(event.target.value));
+        }}
+      />
+      <small>{ruleText}</small>
+    </div>
+  );
+}
+
 export default function Home() {
   const [selectedNetuid, setSelectedNetuid] = useState(51);
   const [snapshot, setSnapshot] = useState<LiveSnapshot | null>(null);
@@ -580,6 +670,7 @@ export default function Home() {
   );
   const [splitEnabled, setSplitEnabled] = useState(false);
   const [leasedSubnet, setLeasedSubnet] = useState(false);
+  const [lockedSlots, setLockedSlots] = useState<EmissionWeightSlot[]>([]);
   const [customWeights, setCustomWeights] = useState<EmissionWeights>(referenceWeights);
   const activeWeights = splitEnabled ? customWeights : referenceWeights;
   const selectedSubnet: ModeledSubnetPoint = useMemo(() => ({
@@ -607,7 +698,13 @@ export default function Home() {
   const resetSplitScenario = (nextSubnet: ModeledSubnetPoint = referenceSubnet) => {
     setSplitEnabled(false);
     setLeasedSubnet(false);
+    setLockedSlots([]);
     setCustomWeights(resolveSubnetEmissionWeights(nextSubnet));
+  };
+  const toggleSlotLock = (slot: EmissionWeightSlot) => {
+    setLockedSlots((current) => current.includes(slot)
+      ? current.filter((item) => item !== slot)
+      : [...current, slot]);
   };
   const updateSplitSlot = (slot: EmissionWeightSlot, percentValue: number) => {
     setCustomWeights((current) => setEmissionWeightSlot(
@@ -616,9 +713,11 @@ export default function Home() {
       percentValue / 100,
       selectedSubnet.rootProportion,
       leasedSubnet,
+      lockedSlots,
     ));
   };
   const applySplitPreset = (preset: EmissionWeightPreset) => {
+    setLockedSlots([]);
     setCustomWeights(buildEmissionWeightPreset(
       preset,
       referenceWeights,
@@ -635,6 +734,7 @@ export default function Home() {
         Math.max(current.owner, 0.18),
         selectedSubnet.rootProportion,
         true,
+        lockedSlots,
       ));
     }
   };
@@ -787,11 +887,11 @@ export default function Home() {
 
       <section className="selector-band" aria-label="Network theta gate visualization">
         <div>
-          <span>NETWORK THETA GATE · VISUALIZATION</span>
+          <span>NETWORK THETA GATE · VISUALIZATION <em className="ownership-tag is-chain">Chain-controlled</em></span>
           <p id="gate-description">Applies to every subnet and all three sections. The midpoint stays fixed as scenario sliders move.</p>
           <p role="status">{effectiveGateRank === 0 ? "Gate off · burn-adjusted demand is redistributed without Hill gating."
             : `Rank ${effectiveGateRank} midpoint · θ ${(gateBar * 100).toFixed(3)}% of burn-adjusted demand.`}</p>
-          <p>Finney mainnet uses rank mode at rank {defaultGateRank} (EmissionBarRank = {defaultGateRank}; compiled default 32). Select another rank to test alternate gate midpoints.</p>
+          <p>Controlled by the chain (governance/root) — subnet owners cannot change the theta gate. Changing rank here is purely for visualisation (Finney currently runs rank {defaultGateRank}, compiled default 32).</p>
         </div>
         <label>
           <span className="sr-only">Theta gate rank</span>
@@ -842,8 +942,9 @@ export default function Home() {
               if (event.target.checked && !validTargetPrice) setTargetPriceInput(String(referenceSubnet.spotPrice));
             }} />
           Model target alpha price
+          <em className="ownership-tag is-indirect">Owner-influenced</em>
         </label>
-        <p>Explore a target price, then lower miner burn in section 01 and compare all three sections.</p>
+        <p>Alpha price can be influenced by the subnet owner to some extent via chain buybacks, miner-burn strategy, and subnet demand. Explore a target price, then compare all three sections.</p>
         {priceEnabled && <div id="price-scenario-controls" className="price-scenario-controls">
           <label className="price-field" htmlFor="target-alpha-price">
             Target alpha price · τ / α
@@ -878,10 +979,14 @@ export default function Home() {
               aria-controls="split-scenario-controls"
               onChange={(event) => {
                 setSplitEnabled(event.target.checked);
-                if (event.target.checked) setCustomWeights(referenceWeights);
+                if (event.target.checked) {
+                  setLockedSlots([]);
+                  setCustomWeights(referenceWeights);
+                }
               }}
             />
             Model emission weight split (owner / validator / miner / burn / recycle)
+            <em className="ownership-tag is-owner">Subnet owner controlled</em>
           </label>
           <span className="split-summary">
             Owner {(activeWeights.owner * 100).toFixed(1)}% · Vali {(activeWeights.validator * 100).toFixed(1)}% (Root {(splitValidation.rootShare * 100).toFixed(2)}% + Alpha {(splitValidation.alphaValidatorShare * 100).toFixed(2)}%) · Miner {(activeWeights.miner * 100).toFixed(1)}%
@@ -889,7 +994,7 @@ export default function Home() {
             {activeWeights.gamma > 0.0005 && ` · Gamma ${(activeWeights.gamma * 100).toFixed(1)}%`}
           </span>
         </div>
-        <p>Test changes away from the historical 18 / 41 / 41 alpha split within Bittensor&apos;s v1 chain caps. Changing emission weights updates miner liquidation, net chain-buy pressure (section 01), and gross gap (section 03) while leaving pool TAO allocation and alpha cap (section 02) unchanged.</p>
+        <p>Directly settable by the subnet owner on-chain (within Bittensor&apos;s v1 caps) away from the historical 18 / 41 / 41 alpha split. Lock any slot(s) to hold them fixed while dialing paired values. Changing emission weights updates miner liquidation, net chain-buy pressure (section 01), and gross gap (section 03) without changing current-block pool TAO or price-neutral LP (section 02).</p>
 
         <div
           className="split-bar"
@@ -920,6 +1025,9 @@ export default function Home() {
               <button type="button" className="price-reset" onClick={() => applySplitPreset("historical")}>Historical 18 / 41 / 41</button>
               <button type="button" className="price-reset" onClick={() => applySplitPreset("min-miner")}>Min miner (33% floor)</button>
               <button type="button" className="price-reset" onClick={() => applySplitPreset("max-burn")}>Max burn (33% cap)</button>
+              {lockedSlots.length > 0 && (
+                <button type="button" className="price-reset" onClick={() => setLockedSlots([])}>Unlock all ({lockedSlots.length})</button>
+              )}
             </div>
             <label className="split-leased-toggle">
               <input
@@ -932,86 +1040,65 @@ export default function Home() {
           </div>
 
           <div className="split-sliders">
-            <label className="split-slider">
-              <div className="split-slider-head">
-                <span>Miner slot</span>
-                <output>{(activeWeights.miner * 100).toFixed(1)}%</output>
-              </div>
-              <input
-                type="range"
-                min={Number((splitBounds.miner.min * 100).toFixed(1))}
-                max={Number((splitBounds.miner.max * 100).toFixed(1))}
-                step={0.1}
-                value={Number((activeWeights.miner * 100).toFixed(1))}
-                onChange={(event) => updateSplitSlot("miner", Number(event.target.value))}
-              />
-              <small>Chain rule: ≥ 33.0% floor · max {(splitBounds.miner.max * 100).toFixed(1)}% here</small>
-            </label>
+            <SplitSlotControl
+              label="Miner slot"
+              valuePercent={activeWeights.miner * 100}
+              minPercent={Number((splitBounds.miner.min * 100).toFixed(1))}
+              maxPercent={Number((splitBounds.miner.max * 100).toFixed(1))}
+              ruleText={`Chain rule: ≥ 33.0% floor · max ${(splitBounds.miner.max * 100).toFixed(1)}% here`}
+              locked={lockedSlots.includes("miner")}
+              onToggleLock={() => toggleSlotLock("miner")}
+              onChange={(percent) => updateSplitSlot("miner", percent)}
+            />
 
-            <label className="split-slider">
-              <div className="split-slider-head">
-                <span>Validator slot (Root + Alpha)</span>
-                <output>{(activeWeights.validator * 100).toFixed(1)}%</output>
-              </div>
-              <input
-                type="range"
-                min={Number((splitBounds.validator.min * 100).toFixed(1))}
-                max={Number((splitBounds.validator.max * 100).toFixed(1))}
-                step={0.1}
-                value={Number((activeWeights.validator * 100).toFixed(1))}
-                onChange={(event) => updateSplitSlot("validator", Number(event.target.value))}
-              />
-              <small>Chain rule: &gt; {(splitBounds.rootBaselineShare * 100).toFixed(2)}% root baseline (0.41 × root_prop), ≤ 50.0% cap</small>
-            </label>
+            <SplitSlotControl
+              label="Validator slot"
+              valuePercent={activeWeights.validator * 100}
+              minPercent={Number((splitBounds.validator.min * 100).toFixed(1))}
+              maxPercent={Number((splitBounds.validator.max * 100).toFixed(1))}
+              ruleText={`Chain rule: > ${(splitBounds.rootBaselineShare * 100).toFixed(2)}% root baseline (0.41 × root_prop), ≤ 50.0% cap`}
+              locked={lockedSlots.includes("validator")}
+              onToggleLock={() => toggleSlotLock("validator")}
+              onChange={(percent) => updateSplitSlot("validator", percent)}
+            />
 
-            <label className="split-slider">
-              <div className="split-slider-head">
-                <span>Owner slot</span>
-                <output>{(activeWeights.owner * 100).toFixed(1)}%</output>
-              </div>
-              <input
-                type="range"
-                min={Number((splitBounds.owner.min * 100).toFixed(1))}
-                max={Number((splitBounds.owner.max * 100).toFixed(1))}
-                step={0.1}
-                value={Number((activeWeights.owner * 100).toFixed(1))}
-                onChange={(event) => updateSplitSlot("owner", Number(event.target.value))}
-              />
-              <small>Chain rule: {leasedSubnet ? "18.0%–33.0% (leased floor)" : "0.0%–33.0% cap (0 disables owner cut)"}</small>
-            </label>
+            <SplitSlotControl
+              label="Owner slot"
+              valuePercent={activeWeights.owner * 100}
+              minPercent={Number((splitBounds.owner.min * 100).toFixed(1))}
+              maxPercent={Number((splitBounds.owner.max * 100).toFixed(1))}
+              ruleText={`Chain rule: ${leasedSubnet ? "18.0%–33.0% (leased floor)" : "0.0%–33.0% cap (0 disables owner cut)"}`}
+              locked={lockedSlots.includes("owner")}
+              onToggleLock={() => toggleSlotLock("owner")}
+              onChange={(percent) => updateSplitSlot("owner", percent)}
+            />
 
-            <label className="split-slider">
-              <div className="split-slider-head">
-                <span>Alpha burn slot</span>
-                <output>{(activeWeights.burn * 100).toFixed(1)}%</output>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={Number((splitBounds.burn.combinedMax * 100).toFixed(1))}
-                step={0.1}
-                value={Number((activeWeights.burn * 100).toFixed(1))}
-                onChange={(event) => updateSplitSlot("burn", Number(event.target.value))}
-              />
-              <small>Chain rule: burn + recycle ≤ {(splitBounds.burn.combinedMax * 100).toFixed(1)}% cap (destroyed, counts toward issuance)</small>
-            </label>
+            <SplitSlotControl
+              label="Alpha burn slot"
+              valuePercent={activeWeights.burn * 100}
+              minPercent={0}
+              maxPercent={Number((splitBounds.burn.combinedMax * 100).toFixed(1))}
+              ruleText={`Combined burn + recycle ≤ ${(splitBounds.burn.combinedMax * 100).toFixed(1)}% cap · destroyed (stays in alpha issuance)`}
+              locked={lockedSlots.includes("burn")}
+              onToggleLock={() => toggleSlotLock("burn")}
+              onChange={(percent) => updateSplitSlot("burn", percent)}
+            />
 
-            <label className="split-slider">
-              <div className="split-slider-head">
-                <span>Alpha recycle slot</span>
-                <output>{(activeWeights.recycle * 100).toFixed(1)}%</output>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={Number((splitBounds.recycle.combinedMax * 100).toFixed(1))}
-                step={0.1}
-                value={Number((activeWeights.recycle * 100).toFixed(1))}
-                onChange={(event) => updateSplitSlot("recycle", Number(event.target.value))}
-              />
-              <small>Chain rule: burn + recycle ≤ {(splitBounds.recycle.combinedMax * 100).toFixed(1)}% cap (leaves total alpha issuance)</small>
-            </label>
+            <SplitSlotControl
+              label="Alpha recycle slot"
+              valuePercent={activeWeights.recycle * 100}
+              minPercent={0}
+              maxPercent={Number((splitBounds.recycle.combinedMax * 100).toFixed(1))}
+              ruleText={`Combined burn + recycle ≤ ${(splitBounds.recycle.combinedMax * 100).toFixed(1)}% cap · removed from alpha issuance (slows halving)`}
+              locked={lockedSlots.includes("recycle")}
+              onToggleLock={() => toggleSlotLock("recycle")}
+              onChange={(percent) => updateSplitSlot("recycle", percent)}
+            />
           </div>
+
+          <p className="split-burn-note">
+            Tip: click <strong>Lock</strong> on one or more slots (or type exact percentages) to trade off specific pairs without other slots drifting. Neither Alpha burn nor Alpha recycle changes current-block price-neutral LP (<code>tao_in</code> / <code>α_in</code>) or TAO emission share (<code>1 − MinerBurned</code>); over time, <code>recycle</code> slows <code>alpha_issuance</code> growth and keeps <code>root_proportion</code> slightly higher than <code>burn</code>.
+          </p>
 
           <div className={`split-status ${splitValidation.valid ? "is-valid" : "is-invalid"}`} role="status">
             <strong>{splitValidation.valid ? "CHAIN-VALID V1 SPLIT" : "CHAIN CAP VIOLATION"}</strong>
