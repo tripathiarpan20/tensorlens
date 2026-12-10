@@ -11,6 +11,7 @@ import {
   deriveRankGateBar,
   resolveMinerShare,
 } from "../app/emission-model.ts";
+import { SUBNETS } from "../app/emission-data.ts";
 import { buildLiveSnapshot, LIVE_GATE_RANK } from "../app/taostats-snapshot.ts";
 
 function point(netuid, emaPrice, minerBurned = 0) {
@@ -160,7 +161,7 @@ test("TaoStats v1 records become one normalized live model snapshot", () => {
   assert.equal(snapshot.gateRank, 48);
   assert.equal(snapshot.subnets.length, 50);
   assert.equal(snapshot.subnets[0].name, "Apex");
-  assert.equal(snapshot.subnets[1].name, "Subnet 2");
+  assert.equal(snapshot.subnets[1].name, SUBNETS.find((subnet) => subnet.netuid === 2)?.name);
   assert.equal(snapshot.subnets[0].minerBurned, 0.25);
   assert.equal(snapshot.subnets[0].minerShare, 0.33);
   assert.equal(snapshot.subnets[1].minerShare, 0.52);
@@ -172,6 +173,40 @@ test("TaoStats v1 records become one normalized live model snapshot", () => {
   assert.equal(snapshot.blockMin, 100);
   assert.equal(snapshot.blockMax, 103);
   assert.equal(snapshot.gateBar, deriveRankGateBar(snapshot.subnets, 48));
+});
+
+test("TaoStats snapshot falls back to pool startup_mode and bundled names when hyperparameters/identities are omitted", () => {
+  const I96F32 = 2 ** 32;
+  const snapshot = buildLiveSnapshot({
+    subnet: {
+      data: [
+        { netuid: 1, block_number: 200, timestamp: "2026-12-10T09:00:00Z", registration_block_number: 10, incentive_burn: "0.1", miner_share: "0.36" },
+        { netuid: 199, block_number: 200, timestamp: "2026-12-10T09:00:00Z", registration_block_number: 100, incentive_burn: "0", miner_share: null },
+        { netuid: 200, block_number: 200, timestamp: "2026-12-10T09:00:00Z", registration_block_number: 150, incentive_burn: "0", miner_share: null },
+      ],
+    },
+    pool: {
+      data: [
+        { netuid: 1, block_number: 201, timestamp: "2026-12-10T09:00:12Z", price: "0.05", root_prop: "0.14", total_alpha: "1000000000000000", tao_in_pool: "20000000000000", startup_mode: false, subnet_emission_enabled: true },
+        { netuid: 199, block_number: 201, timestamp: "2026-12-10T09:00:12Z", price: "0.01", root_prop: "0.5", total_alpha: "500000000000000", tao_in_pool: "5000000000000", startup_mode: false, subnet_emission_enabled: true },
+        { netuid: 200, block_number: 201, timestamp: "2026-12-10T09:00:12Z", price: "0.01", root_prop: "0.5", total_alpha: "500000000000000", tao_in_pool: "5000000000000", startup_mode: true, subnet_emission_enabled: true },
+      ],
+    },
+    pruning: {
+      data: [
+        { netuid: 1, block_number: 202, timestamp: "2026-12-10T09:00:24Z", moving_price: String(Math.round(0.05 * I96F32)) },
+        { netuid: 199, block_number: 202, timestamp: "2026-12-10T09:00:24Z", moving_price: String(Math.round(0.01 * I96F32)) },
+        { netuid: 200, block_number: 202, timestamp: "2026-12-10T09:00:24Z", moving_price: "0" },
+      ],
+    },
+    price: { data: [{ price: "150.7", created_at: "2026-12-10T09:00:00Z" }] },
+  });
+
+  assert.equal(snapshot.subnets.length, 2);
+  assert.equal(snapshot.subnets[0].name, "Apex");
+  assert.equal(snapshot.subnets[0].minerShare, 0.36);
+  assert.equal(snapshot.subnets[1].name, "Subnet 199");
+  assert.equal(snapshot.subnets[1].minerShare, 0.41);
 });
 
 

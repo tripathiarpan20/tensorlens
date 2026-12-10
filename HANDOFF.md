@@ -162,16 +162,19 @@ The UI sends a stateless `POST` to `/api/taostats/snapshot` with:
 { "apiKey": "entered-in-the-local-page" }
 ```
 
-The server route concurrently calls these documented TaoStats REST endpoints
-(migrated from the retired `/api/*/v1` routes):
+The server route calls these documented TaoStats REST endpoints (migrated from
+the retired `/api/*/v1` routes) in two stages to fit cleanly within the
+5 requests/minute free-tier rate limit:
 
 ```text
+# Stage 1 (4 core feeds in parallel):
 /v1/subnets/metrics?limit=200&order_by=netuid&order_dir=asc
 /v1/subnets/pools?limit=200&order_by=netuid&order_dir=asc
 /v1/subnets/deregistrations?limit=200
-/v1/subnets/hyperparameters?limit=200
-/v1/subnets/identities?limit=200
 /v1/price?asset=tao
+
+# Stage 2 (optional 5th call; falls back to pool.startup_mode === false if rate-limited):
+/v1/subnets/hyperparameters?limit=200
 ```
 
 Base URL: `https://api.taostats.io`.

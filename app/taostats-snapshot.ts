@@ -1,9 +1,10 @@
-import { MINER_FRACTION, type SubnetPoint } from "./emission-data.ts";
+import { MINER_FRACTION, SUBNETS as FALLBACK_SUBNETS, type SubnetPoint } from "./emission-data.ts";
 import { deriveRankGateBar, resolveMinerShare } from "./emission-model.ts";
 
 export const LIVE_GATE_RANK = 48;
 export const LIVE_GATE_EXPONENT = 3;
 const I96F32_SCALE = 2 ** 32;
+const FALLBACK_NAMES = new Map(FALLBACK_SUBNETS.map((subnet) => [subnet.netuid, subnet.name]));
 
 type TaoStatsEnvelope = { data?: unknown };
 type TaoStatsRecord = Record<string, unknown>;
@@ -69,24 +70,32 @@ export function buildLiveSnapshot(payload: TaoStatsSnapshotPayload): LiveSnapsho
   const pruning = new Map(pruningRows.map((row) => [netuid(row), row]));
   const hyperparameters = new Map(hyperparameterRows.map((row) => [netuid(row), row]));
   const identities = new Map(identityRows.map((row) => [netuid(row), row]));
-  const hasHyperparameters = payload.hyperparameters !== undefined;
+  const hasHyperparameters = hyperparameterRows.length > 0;
 
   const subnets = subnetRows
     .filter((row) => {
       const id = netuid(row);
+      const pool = pools.get(id);
       const hyper = hyperparameters.get(id);
+      const hasStartupMode = typeof pool?.startup_mode === "boolean";
       const subtokenEnabled = hasHyperparameters
         ? hyper?.subnet_is_active === true
-        : row.subtoken_enabled === true;
+        : hasStartupMode
+          ? pool.startup_mode === false
+          : row.subtoken_enabled === true;
       const registrationAllowed = hasHyperparameters
         ? hyper?.registration_allowed === true
-        : row.registration_allowed === true;
+        : typeof row.registration_allowed === "boolean"
+          ? row.registration_allowed === true
+          : hasStartupMode
+            ? pool.startup_mode === false
+            : false;
       return id > 0
         && row.registration_block_number !== null
         && row.registration_block_number !== undefined
         && subtokenEnabled
         && registrationAllowed
-        && pools.has(id)
+        && Boolean(pool)
         && pruning.has(id);
     })
     .map((row): SubnetPoint => {
@@ -98,7 +107,7 @@ export function buildLiveSnapshot(payload: TaoStatsSnapshotPayload): LiveSnapsho
       const poolName = typeof pool.name === "string" ? pool.name.trim() : "";
       const name = identityName && identityName.toLowerCase() !== "unknown"
         ? identityName
-        : poolName || `Subnet ${id}`;
+        : poolName || FALLBACK_NAMES.get(id) || `Subnet ${id}`;
       return {
         netuid: id,
         name,
