@@ -19,13 +19,23 @@ import {
 import {
   alphaEmissionRate,
   applyAlphaPriceScenario,
+  buildEmissionWeightPreset,
   calculateEmissionRouting,
+  calculateEmissionSplitBreakdown,
   calculateGrossAllocationGapUsd,
   calculateMinerLiquidation,
   calculateTaoShare,
   deriveRankGateBar,
+  getEmissionWeightBounds,
   resolveMinerShare,
+  resolveSubnetEmissionWeights,
+  setEmissionWeightSlot,
   solveBurnForShare,
+  validateEmissionWeights,
+  type EmissionWeightPreset,
+  type EmissionWeightSlot,
+  type EmissionWeights,
+  type ModeledSubnetPoint,
 } from "./emission-model";
 import type { LiveSnapshot } from "./taostats-snapshot";
 
@@ -561,11 +571,72 @@ export default function Home() {
       priceEnabled && validTargetPrice ? targetPrice : null, scaleEma),
     [modelSubnets, referenceSubnet.netuid, priceEnabled, validTargetPrice, targetPrice, scaleEma],
   );
-  const selectedSubnet = scenarioSubnets.find((subnet) => subnet.netuid === referenceSubnet.netuid)!;
+  const baseSelectedSubnet: ModeledSubnetPoint = scenarioSubnets.find(
+    (subnet) => subnet.netuid === referenceSubnet.netuid,
+  )!;
+  const referenceWeights = useMemo(
+    () => resolveSubnetEmissionWeights(baseSelectedSubnet),
+    [baseSelectedSubnet],
+  );
+  const [splitEnabled, setSplitEnabled] = useState(false);
+  const [leasedSubnet, setLeasedSubnet] = useState(false);
+  const [customWeights, setCustomWeights] = useState<EmissionWeights>(referenceWeights);
+  const activeWeights = splitEnabled ? customWeights : referenceWeights;
+  const selectedSubnet: ModeledSubnetPoint = useMemo(() => ({
+    ...baseSelectedSubnet,
+    minerShare: activeWeights.miner,
+    ownerShare: activeWeights.owner,
+    validatorShare: activeWeights.validator,
+    burnShare: activeWeights.burn,
+    recycleShare: activeWeights.recycle,
+    gammaShare: activeWeights.gamma,
+  }), [activeWeights, baseSelectedSubnet]);
+  const splitBounds = useMemo(
+    () => getEmissionWeightBounds(selectedSubnet.rootProportion, activeWeights, leasedSubnet),
+    [activeWeights, leasedSubnet, selectedSubnet.rootProportion],
+  );
+  const splitValidation = useMemo(
+    () => validateEmissionWeights(activeWeights, selectedSubnet.rootProportion, leasedSubnet),
+    [activeWeights, leasedSubnet, selectedSubnet.rootProportion],
+  );
   const resetPriceScenario = () => {
     setPriceEnabled(false);
     setTargetPriceInput("");
     setScaleEma(true);
+  };
+  const resetSplitScenario = (nextSubnet: ModeledSubnetPoint = referenceSubnet) => {
+    setSplitEnabled(false);
+    setLeasedSubnet(false);
+    setCustomWeights(resolveSubnetEmissionWeights(nextSubnet));
+  };
+  const updateSplitSlot = (slot: EmissionWeightSlot, percentValue: number) => {
+    setCustomWeights((current) => setEmissionWeightSlot(
+      current,
+      slot,
+      percentValue / 100,
+      selectedSubnet.rootProportion,
+      leasedSubnet,
+    ));
+  };
+  const applySplitPreset = (preset: EmissionWeightPreset) => {
+    setCustomWeights(buildEmissionWeightPreset(
+      preset,
+      referenceWeights,
+      selectedSubnet.rootProportion,
+      leasedSubnet,
+    ));
+  };
+  const toggleLeasedSubnet = (nextLeased: boolean) => {
+    setLeasedSubnet(nextLeased);
+    if (nextLeased) {
+      setCustomWeights((current) => setEmissionWeightSlot(
+        current,
+        "owner",
+        Math.max(current.owner, 0.18),
+        selectedSubnet.rootProportion,
+        true,
+      ));
+    }
   };
   const [apiKey, setApiKey] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
@@ -616,12 +687,41 @@ export default function Home() {
   const lpNetworkPct = BLOCK_EMISSION_TAO > 0 ? (liquidityTaoPerBlock / BLOCK_EMISSION_TAO) * 100 : 0;
   const chainBuyNetworkPct = BLOCK_EMISSION_TAO > 0 ? (chainBuyTaoPerBlock / BLOCK_EMISSION_TAO) * 100 : 0;
   const capped = alphaAfterCap + 1e-9 < alphaBeforeCap;
+  const referenceSplitBreakdown = calculateEmissionSplitBreakdown(
+    alphaRate,
+    selectedSubnet.spotPrice,
+    taoUsdRate,
+    referenceWeights,
+    burn,
+    selectedSubnet.rootProportion,
+    BLOCKS_PER_DAY,
+  );
+  const activeSplitBreakdown = calculateEmissionSplitBreakdown(
+    alphaRate,
+    selectedSubnet.spotPrice,
+    taoUsdRate,
+    activeWeights,
+    burn,
+    selectedSubnet.rootProportion,
+    BLOCKS_PER_DAY,
+  );
+  const referenceNetBuyTaoPerDay = chainBuyTaoPerDay - referenceSplitBreakdown.minerPostBurnTaoPerDay;
+  const netBuyDeltaTaoPerDay = netBuyTaoPerDay - referenceNetBuyTaoPerDay;
+  const netBuyDeltaUsdPerDay = netBuyDeltaTaoPerDay * taoUsdRate;
+  const minerDeltaTaoPerDay = activeSplitBreakdown.minerPostBurnTaoPerDay - referenceSplitBreakdown.minerPostBurnTaoPerDay;
+  const ownerDeltaTaoPerDay = activeSplitBreakdown.ownerTaoPerDay - referenceSplitBreakdown.ownerTaoPerDay;
+  const alphaValDeltaTaoPerDay = activeSplitBreakdown.alphaValidatorTaoPerDay - referenceSplitBreakdown.alphaValidatorTaoPerDay;
+  const burnRecycleTaoPerDay = activeSplitBreakdown.burnSlotTaoPerDay + activeSplitBreakdown.recycleSlotTaoPerDay;
+  const burnRecycleDeltaTaoPerDay = burnRecycleTaoPerDay - (
+    referenceSplitBreakdown.burnSlotTaoPerDay + referenceSplitBreakdown.recycleSlotTaoPerDay
+  );
 
   const resetScenario = () => setBurnPercent(selectedSubnet.minerBurned * 100);
   const selectSubnet = (nextNetuid: number) => {
     const nextSubnet = modelSubnets.find((subnet) => subnet.netuid === nextNetuid);
     if (!nextSubnet) return;
     resetPriceScenario();
+    resetSplitScenario(nextSubnet);
     setSelectedNetuid(nextNetuid);
     setBurnPercent(nextSubnet.minerBurned * 100);
   };
@@ -652,6 +752,7 @@ export default function Home() {
         ?? result.subnets.find((subnet) => subnet.netuid === 64 && subnet.emissionEnabled)
         ?? result.subnets.find((subnet) => subnet.emissionEnabled)
         ?? result.subnets[0];
+      resetSplitScenario(nextSubnet);
       setSelectedNetuid(nextSubnet.netuid);
       setBurnPercent(nextSubnet.minerBurned * 100);
       setApiKeyStatus("live");
@@ -765,6 +866,194 @@ export default function Home() {
             : "Spot-only scenario: EMA demand and the burn-to-TAO allocation curve stay fixed. Liquidation value and injection routing use the target price."}
             {" "}Other subnets, root proportion, supply and the loaded gate midpoint stay fixed. All three sections use this scenario.</p>
           <button type="button" className="price-reset" onClick={resetPriceScenario}>Reset to reference price</button>
+        </div>}
+      </section>
+
+      <section className="split-scenario" aria-label="Emission weight split modeler">
+        <div className="split-head">
+          <label className="price-toggle">
+            <input
+              type="checkbox"
+              checked={splitEnabled}
+              aria-controls="split-scenario-controls"
+              onChange={(event) => {
+                setSplitEnabled(event.target.checked);
+                if (event.target.checked) setCustomWeights(referenceWeights);
+              }}
+            />
+            Model emission weight split (owner / validator / miner / burn / recycle)
+          </label>
+          <span className="split-summary">
+            Owner {(activeWeights.owner * 100).toFixed(1)}% · Vali {(activeWeights.validator * 100).toFixed(1)}% (Root {(splitValidation.rootShare * 100).toFixed(2)}% + Alpha {(splitValidation.alphaValidatorShare * 100).toFixed(2)}%) · Miner {(activeWeights.miner * 100).toFixed(1)}%
+            {(activeWeights.burn + activeWeights.recycle) > 0.0005 && ` · Burn/Recycle ${((activeWeights.burn + activeWeights.recycle) * 100).toFixed(1)}%`}
+            {activeWeights.gamma > 0.0005 && ` · Gamma ${(activeWeights.gamma * 100).toFixed(1)}%`}
+          </span>
+        </div>
+        <p>Test changes away from the historical 18 / 41 / 41 alpha split within Bittensor&apos;s v1 chain caps. Changing emission weights updates miner liquidation, net chain-buy pressure (section 01), and gross gap (section 03) while leaving pool TAO allocation and alpha cap (section 02) unchanged.</p>
+
+        <div
+          className="split-bar"
+          role="img"
+          aria-label={`Emission split: Owner ${(activeWeights.owner * 100).toFixed(1)}%, Root validator ${(splitValidation.rootShare * 100).toFixed(2)}%, Alpha validator ${(splitValidation.alphaValidatorShare * 100).toFixed(2)}%, Miner ${(activeWeights.miner * 100).toFixed(1)}%, Burn and recycle ${((activeWeights.burn + activeWeights.recycle) * 100).toFixed(1)}%${activeWeights.gamma > 0 ? `, Gamma ${(activeWeights.gamma * 100).toFixed(1)}%` : ""}`}
+        >
+          <span className="split-seg split-owner" style={{ width: `${activeWeights.owner * 100}%` }} />
+          <span className="split-seg split-root" style={{ width: `${splitValidation.rootShare * 100}%` }} />
+          <span className="split-seg split-alpha-val" style={{ width: `${splitValidation.alphaValidatorShare * 100}%` }} />
+          <span className="split-seg split-miner" style={{ width: `${activeWeights.miner * 100}%` }} />
+          <span className="split-seg split-burn" style={{ width: `${(activeWeights.burn + activeWeights.recycle) * 100}%` }} />
+          {activeWeights.gamma > 0 && <span className="split-seg split-gamma" style={{ width: `${activeWeights.gamma * 100}%` }} />}
+        </div>
+
+        <div className="split-legend" aria-hidden="true">
+          <span><i className="split-owner" />Owner {(activeWeights.owner * 100).toFixed(1)}%</span>
+          <span><i className="split-root" />Vali/Root {(splitValidation.rootShare * 100).toFixed(2)}%</span>
+          <span><i className="split-alpha-val" />Vali/Alpha {(splitValidation.alphaValidatorShare * 100).toFixed(2)}%</span>
+          <span><i className="split-miner" />Miner {(activeWeights.miner * 100).toFixed(1)}%</span>
+          <span><i className="split-burn" />Burn+Recycle {((activeWeights.burn + activeWeights.recycle) * 100).toFixed(1)}%</span>
+          {activeWeights.gamma > 0 && <span><i className="split-gamma" />Gamma {(activeWeights.gamma * 100).toFixed(1)}%</span>}
+        </div>
+
+        {splitEnabled && <div id="split-scenario-controls" className="split-controls">
+          <div className="split-toolbar">
+            <div className="split-presets" role="group" aria-label="Emission split presets">
+              <button type="button" className="price-reset" onClick={() => applySplitPreset("reference")}>Reference split</button>
+              <button type="button" className="price-reset" onClick={() => applySplitPreset("historical")}>Historical 18 / 41 / 41</button>
+              <button type="button" className="price-reset" onClick={() => applySplitPreset("min-miner")}>Min miner (33% floor)</button>
+              <button type="button" className="price-reset" onClick={() => applySplitPreset("max-burn")}>Max burn (33% cap)</button>
+            </div>
+            <label className="split-leased-toggle">
+              <input
+                type="checkbox"
+                checked={leasedSubnet}
+                onChange={(event) => toggleLeasedSubnet(event.target.checked)}
+              />
+              Leased subnet (owner ≥ 18%)
+            </label>
+          </div>
+
+          <div className="split-sliders">
+            <label className="split-slider">
+              <div className="split-slider-head">
+                <span>Miner slot</span>
+                <output>{(activeWeights.miner * 100).toFixed(1)}%</output>
+              </div>
+              <input
+                type="range"
+                min={Number((splitBounds.miner.min * 100).toFixed(1))}
+                max={Number((splitBounds.miner.max * 100).toFixed(1))}
+                step={0.1}
+                value={Number((activeWeights.miner * 100).toFixed(1))}
+                onChange={(event) => updateSplitSlot("miner", Number(event.target.value))}
+              />
+              <small>Chain rule: ≥ 33.0% floor · max {(splitBounds.miner.max * 100).toFixed(1)}% here</small>
+            </label>
+
+            <label className="split-slider">
+              <div className="split-slider-head">
+                <span>Validator slot (Root + Alpha)</span>
+                <output>{(activeWeights.validator * 100).toFixed(1)}%</output>
+              </div>
+              <input
+                type="range"
+                min={Number((splitBounds.validator.min * 100).toFixed(1))}
+                max={Number((splitBounds.validator.max * 100).toFixed(1))}
+                step={0.1}
+                value={Number((activeWeights.validator * 100).toFixed(1))}
+                onChange={(event) => updateSplitSlot("validator", Number(event.target.value))}
+              />
+              <small>Chain rule: &gt; {(splitBounds.rootBaselineShare * 100).toFixed(2)}% root baseline (0.41 × root_prop), ≤ 50.0% cap</small>
+            </label>
+
+            <label className="split-slider">
+              <div className="split-slider-head">
+                <span>Owner slot</span>
+                <output>{(activeWeights.owner * 100).toFixed(1)}%</output>
+              </div>
+              <input
+                type="range"
+                min={Number((splitBounds.owner.min * 100).toFixed(1))}
+                max={Number((splitBounds.owner.max * 100).toFixed(1))}
+                step={0.1}
+                value={Number((activeWeights.owner * 100).toFixed(1))}
+                onChange={(event) => updateSplitSlot("owner", Number(event.target.value))}
+              />
+              <small>Chain rule: {leasedSubnet ? "18.0%–33.0% (leased floor)" : "0.0%–33.0% cap (0 disables owner cut)"}</small>
+            </label>
+
+            <label className="split-slider">
+              <div className="split-slider-head">
+                <span>Alpha burn slot</span>
+                <output>{(activeWeights.burn * 100).toFixed(1)}%</output>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={Number((splitBounds.burn.combinedMax * 100).toFixed(1))}
+                step={0.1}
+                value={Number((activeWeights.burn * 100).toFixed(1))}
+                onChange={(event) => updateSplitSlot("burn", Number(event.target.value))}
+              />
+              <small>Chain rule: burn + recycle ≤ {(splitBounds.burn.combinedMax * 100).toFixed(1)}% cap (destroyed, counts toward issuance)</small>
+            </label>
+
+            <label className="split-slider">
+              <div className="split-slider-head">
+                <span>Alpha recycle slot</span>
+                <output>{(activeWeights.recycle * 100).toFixed(1)}%</output>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={Number((splitBounds.recycle.combinedMax * 100).toFixed(1))}
+                step={0.1}
+                value={Number((activeWeights.recycle * 100).toFixed(1))}
+                onChange={(event) => updateSplitSlot("recycle", Number(event.target.value))}
+              />
+              <small>Chain rule: burn + recycle ≤ {(splitBounds.recycle.combinedMax * 100).toFixed(1)}% cap (leaves total alpha issuance)</small>
+            </label>
+          </div>
+
+          <div className={`split-status ${splitValidation.valid ? "is-valid" : "is-invalid"}`} role="status">
+            <strong>{splitValidation.valid ? "CHAIN-VALID V1 SPLIT" : "CHAIN CAP VIOLATION"}</strong>
+            <span>
+              {splitValidation.valid
+                ? `Sum ${(splitValidation.sum * 100).toFixed(1)}% · Burn+Recycle ${((activeWeights.burn + activeWeights.recycle) * 100).toFixed(1)}% / 33.0% cap · Root baseline r = ${(splitValidation.rootBaselineShare * 100).toFixed(2)}%`
+                : splitValidation.errors.join(" ")}
+            </span>
+          </div>
+
+          <div className="split-impact-grid" aria-label="Effect of emission split change on subnet metrics">
+            <article>
+              <span>NET CHAIN-BUY PRESSURE / DAY</span>
+              <b className={netBuyTaoPerDay >= 0 ? "is-pos" : "is-neg"}>{compactSignedTao(netBuyTaoPerDay)}</b>
+              <small>Δ vs ref: {compactSignedTao(netBuyDeltaTaoPerDay)} ({compactUsd(netBuyDeltaUsdPerDay)})</small>
+            </article>
+            <article>
+              <span>MINER / DAY (POST-BURN)</span>
+              <b>{compactTao(activeSplitBreakdown.minerPostBurnTaoPerDay)}</b>
+              <small>{(activeWeights.miner * 100).toFixed(1)}% · Δ {compactSignedTao(minerDeltaTaoPerDay)}</small>
+            </article>
+            <article>
+              <span>OWNER / DAY</span>
+              <b>{compactTao(activeSplitBreakdown.ownerTaoPerDay)}</b>
+              <small>{(activeWeights.owner * 100).toFixed(1)}% · Δ {compactSignedTao(ownerDeltaTaoPerDay)}</small>
+            </article>
+            <article>
+              <span>ALPHA VALIDATORS / DAY</span>
+              <b>{compactTao(activeSplitBreakdown.alphaValidatorTaoPerDay)}</b>
+              <small>{(splitValidation.alphaValidatorShare * 100).toFixed(2)}% · Δ {compactSignedTao(alphaValDeltaTaoPerDay)}</small>
+            </article>
+            <article>
+              <span>ROOT STAKERS / DAY</span>
+              <b>{compactTao(activeSplitBreakdown.rootStakerTaoPerDay)}</b>
+              <small>{(splitValidation.rootShare * 100).toFixed(2)}% · fixed off the top (0 τ Δ)</small>
+            </article>
+            <article>
+              <span>BURN + RECYCLE / DAY</span>
+              <b>{compactTao(burnRecycleTaoPerDay)}</b>
+              <small>{((activeWeights.burn + activeWeights.recycle) * 100).toFixed(1)}% · Δ {compactSignedTao(burnRecycleDeltaTaoPerDay)}</small>
+            </article>
+          </div>
         </div>}
       </section>
 

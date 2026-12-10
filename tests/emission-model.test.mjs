@@ -3,13 +3,20 @@ import test from "node:test";
 
 import {
   applyAlphaPriceScenario,
-  solveBurnForShare,
+  buildEmissionWeightPreset,
   calculateEmissionRouting,
+  calculateEmissionSplitBreakdown,
   calculateGrossAllocationGapUsd,
   calculateMinerLiquidation,
+  calculateRootBaselineShare,
   calculateTaoShare,
+  DEFAULT_EMISSION_WEIGHTS,
   deriveRankGateBar,
+  getEmissionWeightBounds,
   resolveMinerShare,
+  setEmissionWeightSlot,
+  solveBurnForShare,
+  validateEmissionWeights,
 } from "../app/emission-model.ts";
 import { SUBNETS } from "../app/emission-data.ts";
 import { buildLiveSnapshot, LIVE_GATE_RANK } from "../app/taostats-snapshot.ts";
@@ -248,4 +255,57 @@ test("disabled, invalid and reference-price scenarios preserve baseline inputs",
     assert.equal(applyAlphaPriceScenario(subnets, 1, price, true), subnets);
   }
   assert.deepEqual(applyAlphaPriceScenario(subnets, 1, 0.1, true), subnets);
+});
+
+test("emission weight split enforces chain v1 caps, root-off-the-top floor, and sum=1 rebalancing", () => {
+  const sn51RootProp = 0.133122242;
+  const rootBaseline = calculateRootBaselineShare(sn51RootProp);
+  assert.ok(Math.abs(rootBaseline - 0.05458011922) < 1e-9);
+
+  // Verify TaoStats SN51 9 / 31 / 60 split produces exact root vs alpha validator slices.
+  const sn51Weights = { burn: 0, recycle: 0, owner: 0.09, validator: 0.31, miner: 0.60, gamma: 0 };
+  const validSn51 = validateEmissionWeights(sn51Weights, sn51RootProp);
+  assert.equal(validSn51.valid, true);
+  assert.ok(Math.abs(validSn51.rootShare - 0.05458011922) < 1e-9);
+  assert.ok(Math.abs(validSn51.alphaValidatorShare - (0.31 - 0.05458011922)) < 1e-9);
+
+  // Root payout stays invariant when validator share changes above root baseline.
+  const at41 = calculateEmissionSplitBreakdown(1, 0.10566725, 150.7, DEFAULT_EMISSION_WEIGHTS, 0, sn51RootProp);
+  const at20 = calculateEmissionSplitBreakdown(
+    1,
+    0.10566725,
+    150.7,
+    setEmissionWeightSlot(DEFAULT_EMISSION_WEIGHTS, "validator", 0.20, sn51RootProp),
+    0,
+    sn51RootProp,
+  );
+  assert.ok(Math.abs(at41.rootStakerTaoPerDay - at20.rootStakerTaoPerDay) < 1e-9);
+  assert.ok(at20.alphaValidatorTaoPerDay < at41.alphaValidatorTaoPerDay);
+
+  // Rejects chain cap violations explicitly.
+  const invalid = validateEmissionWeights(
+    { burn: 0.20, recycle: 0.20, owner: 0.35, validator: 0.05, miner: 0.20, gamma: 0 },
+    sn51RootProp,
+    true,
+  );
+  assert.equal(invalid.valid, false);
+  assert.ok(invalid.errors.some((msg) => /33%/.test(msg)));
+  assert.ok(invalid.errors.some((msg) => /ValidatorEmissionTooLowToPreserveRoot/.test(msg)));
+  assert.ok(invalid.errors.some((msg) => /Miner slot/.test(msg)));
+
+  // Constrained edits and all presets stay chain-valid across normal and leased subnets.
+  for (const leased of [false, true]) {
+    for (const preset of ["reference", "historical", "min-miner", "max-burn"]) {
+      const next = buildEmissionWeightPreset(preset, sn51Weights, sn51RootProp, leased);
+      const check = validateEmissionWeights(next, sn51RootProp, leased);
+      assert.equal(check.valid, true, `preset ${preset} leased=${leased} failed: ${check.errors.join("; ")}`);
+    }
+  }
+
+  // High root proportion raises the dynamic validator floor and tightens miner/burn ceilings.
+  const youngBounds = getEmissionWeightBounds(0.90, DEFAULT_EMISSION_WEIGHTS, false);
+  assert.ok(youngBounds.validator.min > 0.41 * 0.90);
+  const clamped = setEmissionWeightSlot(DEFAULT_EMISSION_WEIGHTS, "validator", 0.10, 0.90, false);
+  assert.equal(validateEmissionWeights(clamped, 0.90, false).valid, true);
+  assert.ok(clamped.validator > 0.41 * 0.90);
 });
