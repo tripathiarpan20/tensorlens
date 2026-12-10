@@ -639,9 +639,13 @@ export default function Home() {
       setSelectedNetuid(nextSubnet.netuid);
       setBurnPercent(nextSubnet.minerBurned * 100);
       setApiKeyStatus("live");
-    } catch {
+    } catch (error) {
       setApiKeyStatus("invalid");
-      setApiKeyMessage("Key rejected, data incomplete, or TaoStats unreachable.");
+      setApiKeyMessage(
+        error instanceof Error && error.message
+          ? error.message
+          : "Key rejected, data incomplete, or TaoStats unreachable.",
+      );
     }
   };
 
