@@ -41,9 +41,9 @@ gate, daily USD value, and the root-proportion alpha injection cap.
 - Maintain the documented normalization order: EMA demand share, miner-burn
   scaling, Hill gate, then enabled-subnet redistribution.
 - Build a live scenario from the same request's subnet metrics, pool,
-  deregistration/moving-price, hyperparameter, identity, and TAO-price feeds
-  on `https://api.taostats.io/v1/*`. Never mix historical EMA values with live
-  flags.
+  deregistration/moving-price, TAO-price, and optional hyperparameter feeds
+  on `https://api.taostats.io/v1/*` (staying within the 5 req/min free-tier
+  budget). Never mix historical EMA values with live flags.
 - Hold the fetched rank-48 gate midpoint fixed while a user moves a scenario
   slider (`EmissionBarRank = 48` on Finney mainnet); a refresh may derive a new
   midpoint from the refreshed network.
