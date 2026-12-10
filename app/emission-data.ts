@@ -8,6 +8,7 @@ export type SubnetPoint = {
   emissionEnabled: boolean;
   emaPrice: number;
   minerBurned: number;
+  minerShare?: number;
   emaFromReference: boolean;
 };
 
@@ -19,7 +20,8 @@ export const EMA_CAPTURE = "2026-09-04T08:43:24Z";
 export const BLOCK_EMISSION_TAO = 0.5;
 export const BLOCKS_PER_DAY = 7200;
 export const MINER_FRACTION = 0.41;
-export const GATE_BAR = 0.008747847872342776;
+export const GATE_RANK = 48;
+export const GATE_BAR = 0.004614589177501733;
 export const GATE_EXPONENT = 3;
 
 export const SUBNETS: SubnetPoint[] = [

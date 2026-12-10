@@ -1,4 +1,12 @@
-import type { SubnetPoint } from "./emission-data.ts";
+import { MINER_FRACTION, type SubnetPoint } from "./emission-data.ts";
+
+export function resolveMinerShare(
+  minerShare: number | null | undefined,
+  fallback = MINER_FRACTION,
+) {
+  if (typeof minerShare !== "number" || !Number.isFinite(minerShare)) return fallback;
+  return Math.min(1, Math.max(0, minerShare));
+}
 
 // An explicit sensitivity assumption, not a forecast of EMA convergence.
 export function applyAlphaPriceScenario(

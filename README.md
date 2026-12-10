@@ -52,9 +52,11 @@ Open [http://localhost:3000](http://localhost:3000).
 The visualisations open with a clearly labelled bundled fallback. Enter a
 TaoStats API key and choose **Load live** to replace it with one request-scoped
 snapshot containing current subnet eligibility, moving prices, miner burns,
-emission-enabled flags, pool state, root proportions, and TAO/USD price. The
-key is sent only to the local server and documented `api.taostats.io` routes. It
-is not written to disk, browser storage, logs, or source files.
+per-subnet miner emission shares (`miner_share`, defaulting to 41%),
+emission-enabled flags, pool state, root proportions, and TAO/USD price (using
+Finney's rank-48 default emission gate). The key is sent only to the local
+server and documented `api.taostats.io` `/v1/*` routes. It is not written to
+disk, browser storage, logs, or source files.
 
 ## Verify the project
 

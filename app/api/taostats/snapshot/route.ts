@@ -2,10 +2,12 @@ import { buildLiveSnapshot, type TaoStatsSnapshotPayload } from "../../../taosta
 
 const TAOSTATS_API = "https://api.taostats.io";
 const ROUTES = {
-  subnet: "/api/subnet/latest/v1?limit=200&order=netuid_asc",
-  pool: "/api/dtao/pool/latest/v1?limit=200&order=netuid_asc",
-  pruning: "/api/subnet/pruning/latest/v1?limit=200&order=netuid_asc",
-  price: "/api/price/latest/v1?asset=tao",
+  subnet: "/v1/subnets/metrics?limit=200&order_by=netuid&order_dir=asc",
+  pool: "/v1/subnets/pools?limit=200&order_by=netuid&order_dir=asc",
+  pruning: "/v1/subnets/deregistrations?limit=200",
+  hyperparameters: "/v1/subnets/hyperparameters?limit=200",
+  identities: "/v1/subnets/identities?limit=200",
+  price: "/v1/price?asset=tao",
 } as const;
 
 async function fetchTaoStats(path: string, apiKey: string) {
@@ -31,13 +33,25 @@ export async function POST(request: Request) {
       return Response.json({ error: "Enter a valid TaoStats API key." }, { status: 400 });
     }
 
-    const [subnet, pool, pruning, price] = await Promise.all([
+    const [subnet, pool, pruning, hyperparameters, identities, price] = await Promise.all([
       fetchTaoStats(ROUTES.subnet, apiKey),
       fetchTaoStats(ROUTES.pool, apiKey),
       fetchTaoStats(ROUTES.pruning, apiKey),
+      fetchTaoStats(ROUTES.hyperparameters, apiKey),
+      fetchTaoStats(ROUTES.identities, apiKey).catch((error) => {
+        if (error instanceof Error && error.message === "invalid-key") throw error;
+        return { data: [] };
+      }),
       fetchTaoStats(ROUTES.price, apiKey),
     ]);
-    const snapshot = buildLiveSnapshot({ subnet, pool, pruning, price } as TaoStatsSnapshotPayload);
+    const snapshot = buildLiveSnapshot({
+      subnet,
+      pool,
+      pruning,
+      hyperparameters,
+      identities,
+      price,
+    } as TaoStatsSnapshotPayload);
     return Response.json(snapshot, {
       headers: { "cache-control": "no-store" },
     });
