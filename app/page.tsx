@@ -69,6 +69,13 @@ function compactUsd(value: number) {
   return `${sign}$${amount.toFixed(0)}`;
 }
 
+function compactUnsignedUsd(value: number) {
+  const amount = Math.abs(value);
+  if (amount >= 1_000_000) return `$${(amount / 1_000_000).toFixed(2)}m`;
+  if (amount >= 1_000) return `$${(amount / 1_000).toFixed(1)}k`;
+  return `$${amount.toFixed(0)}`;
+}
+
 function compactAlpha(value: number) {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}m α`;
   if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k α`;
@@ -88,12 +95,17 @@ function compactSignedTao(value: number) {
   return `${sign}${compactTao(Math.abs(value))}`;
 }
 
+function compactSignedFixedTao(value: number, digits = 5) {
+  const sign = value < 0 ? "−" : value > 0 ? "+" : "";
+  return `${sign}${Math.abs(value).toFixed(digits)} τ`;
+}
+
 function compactLiquidationTao(value: number) {
   return value > 0 ? `−${compactTao(value)}` : compactTao(0);
 }
 
 function compactLiquidationUsd(value: number) {
-  const amount = compactUsd(Math.abs(value)).replace("+", "");
+  const amount = compactUnsignedUsd(value);
   return value > 0 ? `−${amount}` : amount;
 }
 
@@ -506,13 +518,13 @@ function Slider({
         aria-describedby={describedBy}
       />
       <span className="range-min">{min.toFixed(0)}%</span>
-      <span className="range-max">{max.toFixed(2)}%</span>
+      <span className="range-max">{max === 100 ? "100%" : `${max.toFixed(3)}%`}</span>
     </label>
   );
 }
 
 export default function Home() {
-  const [selectedNetuid, setSelectedNetuid] = useState(10);
+  const [selectedNetuid, setSelectedNetuid] = useState(51);
   const [snapshot, setSnapshot] = useState<LiveSnapshot | null>(null);
   const [gateRank, setGateRank] = useState(FALLBACK_GATE_RANK);
   const modelSubnets = snapshot?.subnets ?? FALLBACK_SUBNETS;
@@ -591,6 +603,7 @@ export default function Home() {
   const alphaAfterCap = routing.alphaIn;
   const liquidityTaoPerBlock = routing.liquidityTao;
   const chainBuyTaoPerBlock = routing.chainBuyTao;
+  const totalAlphaEmissionTaoPerDay = alphaRate * selectedSubnet.spotPrice * BLOCKS_PER_DAY;
   const totalTaoPerDay = taoPerBlock * BLOCKS_PER_DAY;
   const liquidityTaoPerDay = liquidityTaoPerBlock * BLOCKS_PER_DAY;
   const chainBuyTaoPerDay = chainBuyTaoPerBlock * BLOCKS_PER_DAY;
@@ -600,6 +613,8 @@ export default function Home() {
   const netBuyTaoPerDay = netBuyTaoPerBlock * BLOCKS_PER_DAY;
   const netBuyUsdPerDay = netBuyTaoPerDay * taoUsdRate;
   const chainBuyShare = taoPerBlock > 0 ? chainBuyTaoPerBlock / taoPerBlock : 0;
+  const lpNetworkPct = BLOCK_EMISSION_TAO > 0 ? (liquidityTaoPerBlock / BLOCK_EMISSION_TAO) * 100 : 0;
+  const chainBuyNetworkPct = BLOCK_EMISSION_TAO > 0 ? (chainBuyTaoPerBlock / BLOCK_EMISSION_TAO) * 100 : 0;
   const capped = alphaAfterCap + 1e-9 < alphaBeforeCap;
 
   const resetScenario = () => setBurnPercent(selectedSubnet.minerBurned * 100);
@@ -633,7 +648,8 @@ export default function Home() {
       setSnapshot(result);
       const nextSubnet = result.subnets.find(
         (subnet) => subnet.netuid === selectedNetuid && subnet.emissionEnabled,
-      ) ?? result.subnets.find((subnet) => subnet.netuid === 64 && subnet.emissionEnabled)
+      ) ?? result.subnets.find((subnet) => subnet.netuid === 51 && subnet.emissionEnabled)
+        ?? result.subnets.find((subnet) => subnet.netuid === 64 && subnet.emissionEnabled)
         ?? result.subnets.find((subnet) => subnet.emissionEnabled)
         ?? result.subnets[0];
       setSelectedNetuid(nextSubnet.netuid);
@@ -689,7 +705,7 @@ export default function Home() {
       </section>
 
       <section className="snapshot-bar" aria-label="Current network snapshot">
-        <article><span>TAO / USD</span><b>$${taoUsdRate.toFixed(2)}</b><small>as at {shortDate(snapshot?.taoPriceCapturedAt ?? FALLBACK_TAO_PRICE_CAPTURE)}</small></article>
+        <article><span>TAO / USD</span><b>{`$${taoUsdRate.toFixed(2)}`}</b><small>as at {shortDate(snapshot?.taoPriceCapturedAt ?? FALLBACK_TAO_PRICE_CAPTURE)}</small></article>
         <article><span>BLOCK EMISSION</span><b>{BLOCK_EMISSION_TAO.toFixed(2)} τ</b><small>{BLOCKS_PER_DAY.toLocaleString()} blocks / day</small></article>
         <article><span>ACTIVE MODEL</span><b>SN{selectedSubnet.netuid}</b><small>{selectedSubnet.name}</small></article>
         <article><span>ROOT PROPORTION</span><b>{(selectedSubnet.rootProportion * 100).toFixed(2)}%</b><small>live cap input</small></article>
@@ -804,23 +820,23 @@ export default function Home() {
                 <b>{compactSignedTao(netBuyTaoPerDay)}</b>
                 <strong>{compactUsd(netBuyUsdPerDay)}</strong>
               </div>
-              <small>Gross chain buys − 100% miner liquidation · {netBuyTaoPerBlock.toFixed(5)} τ / block</small>
+              <small>Gross chain buys − 100% miner liquidation · {compactSignedFixedTao(netBuyTaoPerBlock)} / block</small>
             </div>
             <div
               className="routing-meter"
-              aria-label={`${((1 - chainBuyShare) * 100).toFixed(1)} percent to liquidity pool and ${(chainBuyShare * 100).toFixed(1)} percent to chain buys`}
+              aria-label={`${((1 - chainBuyShare) * 100).toFixed(1)} percent of subnet TAO (${lpNetworkPct.toFixed(2)} percent of network) to liquidity pool and ${(chainBuyShare * 100).toFixed(1)} percent of subnet TAO (${chainBuyNetworkPct.toFixed(2)} percent of network) to chain buys`}
             >
               <span className="routing-lp" style={{ width: `${(1 - chainBuyShare) * 100}%` }} />
               <span className="routing-buy" style={{ width: `${chainBuyShare * 100}%` }} />
             </div>
             <div className="routing-labels" aria-hidden="true">
-              <span>LP {((1 - chainBuyShare) * 100).toFixed(1)}%</span>
-              <span>CHAIN BUY {(chainBuyShare * 100).toFixed(1)}%</span>
+              <span>LP {((1 - chainBuyShare) * 100).toFixed(1)}% · {lpNetworkPct.toFixed(2)}% net</span>
+              <span>CHAIN BUY {(chainBuyShare * 100).toFixed(1)}% · {chainBuyNetworkPct.toFixed(2)}% net</span>
             </div>
             <div className="metric-pair">
               <div><span>GROSS CHAIN BUY / DAY</span><b>{compactTao(chainBuyTaoPerDay)}</b></div>
               <div><span>MINER LIQUIDATION / DAY</span><b>{compactLiquidationTao(minerLiquidationTaoPerDay)}</b></div>
-              <div><span>GROSS CHAIN BUY VALUE / DAY</span><b>{compactUsd(chainBuyUsdPerDay)}</b></div>
+              <div><span>GROSS CHAIN BUY VALUE / DAY</span><b>{compactUnsignedUsd(chainBuyUsdPerDay)}</b></div>
               <div><span>MINER LIQUIDATION VALUE / DAY</span><b>{compactLiquidationUsd(minerUsd)}</b></div>
               <div><span>MINER EMISSION SHARE</span><b>{(minerShare * 100).toFixed(1)}%</b></div>
               <div><span>TOTAL TAO ALLOCATION / DAY</span><b>{compactTao(totalTaoPerDay)}</b></div>
@@ -932,9 +948,10 @@ export default function Home() {
                   : "Total TAO allocation and miner liquidation are equal"} per day · not net price pressure</small>
             </div>
             <div className="metric-pair">
-              <div><span>MINER LIQUIDATION VALUE / DAY</span><b>{compactUsd(minerUsd)}</b></div>
+              <div><span>MINER LIQUIDATION VALUE / DAY</span><b>{compactLiquidationUsd(minerUsd)}</b></div>
               <div><span>MINER EMISSION SHARE</span><b>{(minerShare * 100).toFixed(1)}%</b></div>
-              <div><span>GROSS TAO ALLOCATION VALUE / DAY</span><b>{compactUsd(taoUsd)}</b></div>
+              <div><span>TOTAL ALPHA EMISSION / DAY</span><b>{compactTao(totalAlphaEmissionTaoPerDay)}</b></div>
+              <div><span>GROSS TAO ALLOCATION VALUE / DAY</span><b>{compactUnsignedUsd(taoUsd)}</b></div>
               <div><span>TAO / BLOCK</span><b>{taoPerBlock.toFixed(5)} τ</b></div>
               <div><span>{priceEnabled && validTargetPrice && scaleEma ? "SCENARIO EMA PRICE" : "EMA PRICE"}</span><b>{selectedSubnet.emaPrice.toFixed(6)}</b></div>
             </div>
