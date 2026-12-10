@@ -1,5 +1,5 @@
-import { MINER_FRACTION, SUBNETS as FALLBACK_SUBNETS, type SubnetPoint } from "./emission-data.ts";
-import { deriveRankGateBar, resolveMinerShare } from "./emission-model.ts";
+import { MINER_FRACTION, SUBNETS as FALLBACK_SUBNETS } from "./emission-data.ts";
+import { deriveRankGateBar, resolveMinerShare, type ModeledSubnetPoint } from "./emission-model.ts";
 
 export const LIVE_GATE_RANK = 48;
 export const LIVE_GATE_EXPONENT = 3;
@@ -19,7 +19,7 @@ export type TaoStatsSnapshotPayload = {
 };
 
 export type LiveSnapshot = {
-  subnets: SubnetPoint[];
+  subnets: ModeledSubnetPoint[];
   taoUsd: number;
   taoPriceCapturedAt: string;
   capturedAt: string;
@@ -98,7 +98,7 @@ export function buildLiveSnapshot(payload: TaoStatsSnapshotPayload): LiveSnapsho
         && Boolean(pool)
         && pruning.has(id);
     })
-    .map((row): SubnetPoint => {
+    .map((row): ModeledSubnetPoint => {
       const id = netuid(row);
       const pool = pools.get(id)!;
       const moving = pruning.get(id)!;
@@ -108,6 +108,11 @@ export function buildLiveSnapshot(payload: TaoStatsSnapshotPayload): LiveSnapsho
       const name = identityName && identityName.toLowerCase() !== "unknown"
         ? identityName
         : poolName || FALLBACK_NAMES.get(id) || `Subnet ${id}`;
+      const ownerShare = optionalFinite(row.owner_share);
+      const validatorShare = optionalFinite(row.validator_share);
+      const burnShare = optionalFinite(row.burn_share);
+      const recycleShare = optionalFinite(row.recycle_share);
+      const gammaShare = optionalFinite(row.gamma_share);
       return {
         netuid: id,
         name,
@@ -119,6 +124,11 @@ export function buildLiveSnapshot(payload: TaoStatsSnapshotPayload): LiveSnapsho
         emaPrice: fromI96F32(moving.moving_price),
         minerBurned: Math.min(1, Math.max(0, finite(row.incentive_burn))),
         minerShare: resolveMinerShare(optionalFinite(row.miner_share), MINER_FRACTION),
+        ...(ownerShare !== null ? { ownerShare: Math.min(1, Math.max(0, ownerShare)) } : {}),
+        ...(validatorShare !== null ? { validatorShare: Math.min(1, Math.max(0, validatorShare)) } : {}),
+        ...(burnShare !== null ? { burnShare: Math.min(1, Math.max(0, burnShare)) } : {}),
+        ...(recycleShare !== null ? { recycleShare: Math.min(1, Math.max(0, recycleShare)) } : {}),
+        ...(gammaShare !== null ? { gammaShare: Math.min(1, Math.max(0, gammaShare)) } : {}),
         emaFromReference: false,
       };
     })

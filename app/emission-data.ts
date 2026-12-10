@@ -9,6 +9,11 @@ export type SubnetPoint = {
   emaPrice: number;
   minerBurned: number;
   minerShare?: number;
+  ownerShare?: number;
+  validatorShare?: number;
+  burnShare?: number;
+  recycleShare?: number;
+  gammaShare?: number;
   emaFromReference: boolean;
 };
 
@@ -36,7 +41,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.005125147290527821,
     "minerBurned": 0.5488975356679637,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 2,
@@ -49,7 +59,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0029172683134675026,
     "minerBurned": 0.8669718471046006,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 3,
@@ -62,7 +77,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.017068309243768454,
     "minerBurned": 0,
     "minerShare": 0.36,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.18,
+    "validatorShare": 0.36,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0.1
   },
   {
     "netuid": 4,
@@ -75,7 +95,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.051193712279200554,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 5,
@@ -88,7 +113,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.011897090589627624,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 6,
@@ -101,7 +131,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0019063989166170359,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 7,
@@ -114,7 +149,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0036265908274799585,
     "minerBurned": 0,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.25,
+    "validatorShare": 0.38,
+    "burnShare": 0.04,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 8,
@@ -127,7 +167,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.03675357229076326,
     "minerBurned": 0,
     "minerShare": 0.5,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0,
+    "validatorShare": 0.5,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 9,
@@ -140,7 +185,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.02392485737800598,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 10,
@@ -153,7 +203,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0033517947886139154,
     "minerBurned": 1,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 11,
@@ -166,7 +221,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.009606754174456,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 12,
@@ -179,7 +239,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.004587891744449735,
     "minerBurned": 0.9944151979858091,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 13,
@@ -192,7 +257,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.003500191029161215,
     "minerBurned": 0.7103685053788052,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 14,
@@ -205,7 +275,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.008360532345250249,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 15,
@@ -218,7 +293,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.013177866116166115,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 16,
@@ -231,7 +311,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.000602413434535265,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 17,
@@ -244,7 +329,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.005576093215495348,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 18,
@@ -257,7 +347,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0026287275832146406,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 19,
@@ -270,7 +365,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.007514087948948145,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 20,
@@ -283,7 +383,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0015739458613097668,
     "minerBurned": 0,
     "minerShare": 0.6,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.33,
+    "validatorShare": 0.07,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 21,
@@ -296,7 +401,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0021855803206562996,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 22,
@@ -309,7 +419,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.002632865449413657,
     "minerBurned": 0.3019455252918288,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 23,
@@ -322,7 +437,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.004769232589751482,
     "minerBurned": 0,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.18,
+    "validatorShare": 0.41,
+    "burnShare": 0.08,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 24,
@@ -335,7 +455,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.010471752611920238,
     "minerBurned": 0,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.18,
+    "validatorShare": 0.49,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 25,
@@ -348,7 +473,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.003267351072281599,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 26,
@@ -361,7 +491,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0129230422899127,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 27,
@@ -374,7 +509,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.001658766996115446,
     "minerBurned": 1,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 28,
@@ -387,7 +527,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.022123898845165968,
     "minerBurned": 0.0019684138246738384,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 29,
@@ -400,7 +545,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.002014544326812029,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 30,
@@ -413,7 +563,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.002977287396788597,
     "minerBurned": 0.980346379797055,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 31,
@@ -426,7 +581,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.004041185835376382,
     "minerBurned": 0,
     "minerShare": 0.41,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.18,
+    "validatorShare": 0.41,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 32,
@@ -439,7 +599,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0022083702497184277,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 33,
@@ -452,7 +617,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.003580438671633601,
     "minerBurned": 0.2523994811932555,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.18,
+    "validatorShare": 0.49,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 34,
@@ -465,7 +635,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.010828084545210004,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 35,
@@ -478,7 +653,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.028880761237815022,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 36,
@@ -491,7 +671,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.007835919735953212,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 37,
@@ -504,7 +689,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0023816649336367846,
     "minerBurned": 0.8572365911345082,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 38,
@@ -517,7 +707,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.004043997032567859,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 39,
@@ -530,7 +725,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.008252913132309914,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 40,
@@ -543,7 +743,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0012824747245758772,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 41,
@@ -556,7 +761,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.007419158471748233,
     "minerBurned": 0,
     "minerShare": 0.5,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.15,
+    "validatorShare": 0.35,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 42,
@@ -569,7 +779,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0021606185473501682,
     "minerBurned": 0,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.26,
+    "validatorShare": 0.41,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 43,
@@ -582,7 +797,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.003821868449449539,
     "minerBurned": 0.7897611963073167,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 44,
@@ -595,7 +815,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.02582946023903787,
     "minerBurned": 0,
     "minerShare": 0.44,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.12,
+    "validatorShare": 0.44,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 45,
@@ -608,7 +833,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0016968266572803259,
     "minerBurned": 0.38498512245365074,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 46,
@@ -621,7 +851,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.002047632820904255,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 47,
@@ -634,7 +869,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.005277873482555151,
     "minerBurned": 1,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 48,
@@ -647,7 +887,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.00807576416991651,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 49,
@@ -660,7 +905,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0011101581621915102,
     "minerBurned": 0,
     "minerShare": 0.335,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.33,
+    "validatorShare": 0.335,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 50,
@@ -673,7 +923,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.006499222246930003,
     "minerBurned": 0,
     "minerShare": 0.5,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0,
+    "validatorShare": 0.5,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 51,
@@ -686,7 +941,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.1057938183657825,
     "minerBurned": 0,
     "minerShare": 0.6,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.09,
+    "validatorShare": 0.31,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 52,
@@ -699,7 +959,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.005663786316290498,
     "minerBurned": 1,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 53,
@@ -712,7 +977,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.03304624557495117,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 54,
@@ -725,7 +995,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0038755862042307854,
     "minerBurned": 0.0004730296787975891,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.18,
+    "validatorShare": 0.49,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 55,
@@ -738,7 +1013,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0014674169942736626,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 56,
@@ -751,7 +1031,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.013388596707955003,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 57,
@@ -764,7 +1049,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.004519626731052995,
     "minerBurned": 1,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 58,
@@ -777,7 +1067,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.009748993441462517,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 59,
@@ -790,7 +1085,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0036915764212608337,
     "minerBurned": 0,
     "minerShare": 0.3501,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.33,
+    "validatorShare": 0.3199,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 60,
@@ -803,7 +1103,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.002019027713686228,
     "minerBurned": 0.49999237048905165,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 61,
@@ -816,7 +1121,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.00426231580786407,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 62,
@@ -829,7 +1139,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.006460480624809861,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 63,
@@ -842,7 +1157,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0032851952128112316,
     "minerBurned": 0.00003051804379339284,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 64,
@@ -855,7 +1175,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.05737815238535404,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 65,
@@ -868,7 +1193,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0015230828430503607,
     "minerBurned": 0.6499885557335775,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 66,
@@ -881,7 +1211,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0016985731199383736,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 67,
@@ -894,7 +1229,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0021851416677236557,
     "minerBurned": 0.011566338597695888,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 68,
@@ -907,7 +1247,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.014962835935875773,
     "minerBurned": 0,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.26,
+    "validatorShare": 0.41,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 69,
@@ -920,7 +1265,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.004029828356578946,
     "minerBurned": 1,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 70,
@@ -933,7 +1283,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0020371773280203342,
     "minerBurned": 0.7874919889407425,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 71,
@@ -946,7 +1301,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0019992769230157137,
     "minerBurned": 0.3320668345159075,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 72,
@@ -959,7 +1319,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0015647474210709333,
     "minerBurned": 0.8381933318074312,
     "minerShare": 0.33000999999999997,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.2,
+    "validatorShare": 0.46999,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 73,
@@ -972,7 +1337,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0018397059757262468,
     "minerBurned": 0,
     "minerShare": 0.61,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.33,
+    "validatorShare": 0.06,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 74,
@@ -985,7 +1355,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.006258510984480381,
     "minerBurned": 1,
     "minerShare": 0.5,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0,
+    "validatorShare": 0.5,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 75,
@@ -998,7 +1373,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.017218812834471464,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 76,
@@ -1011,7 +1391,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0025063338689506054,
     "minerBurned": 0.9504692149233234,
     "minerShare": 0.330004577706569,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.41,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0.08
   },
   {
     "netuid": 77,
@@ -1024,7 +1409,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.004182468168437481,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 78,
@@ -1037,7 +1427,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.005687718279659748,
     "minerBurned": 1,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.27,
+    "validatorShare": 0.4,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 79,
@@ -1050,7 +1445,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.002778599038720131,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 80,
@@ -1063,7 +1463,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.01432294212281704,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 81,
@@ -1076,7 +1481,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.004490816034376621,
     "minerBurned": 0.00001525902189669642,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.18,
+    "validatorShare": 0.41,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0.08
   },
   {
     "netuid": 82,
@@ -1089,7 +1499,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.012856095796450973,
     "minerBurned": 0.9801174944686045,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 83,
@@ -1102,7 +1517,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.005809727823361754,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 84,
@@ -1115,7 +1535,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.012074178317561746,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 85,
@@ -1128,7 +1553,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0032113506458699703,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 86,
@@ -1141,7 +1571,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0017730619292706251,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 87,
@@ -1154,7 +1589,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0022306826431304216,
     "minerBurned": 1,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.18,
+    "validatorShare": 0.49,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 88,
@@ -1167,7 +1607,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0021811381448060274,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 89,
@@ -1180,7 +1625,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0026296372525393963,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 90,
@@ -1193,7 +1643,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.011653300141915679,
     "minerBurned": 0.0486305027847715,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0.0800022888532845
   },
   {
     "netuid": 91,
@@ -1206,7 +1661,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0025338600389659405,
     "minerBurned": 0.5567101548790723,
     "minerShare": 0.4,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.17,
+    "validatorShare": 0.4,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0.03
   },
   {
     "netuid": 92,
@@ -1219,7 +1679,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.01817150367423892,
     "minerBurned": 0.0009918364232852674,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.2599977111467155,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 93,
@@ -1232,7 +1697,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.01338115124963224,
     "minerBurned": 0.020004577706569007,
     "minerShare": 0.4080022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0.002
   },
   {
     "netuid": 94,
@@ -1245,7 +1715,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0038220107089728117,
     "minerBurned": 0.9000076295109484,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 95,
@@ -1258,7 +1733,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.01759073743596673,
     "minerBurned": 1,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 96,
@@ -1271,7 +1751,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0019019360188394785,
     "minerBurned": 0.6002594033722438,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.33,
+    "validatorShare": 0.34,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 97,
@@ -1284,7 +1769,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.008881322806701064,
     "minerBurned": 0,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.18,
+    "validatorShare": 0.39,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0.1
   },
   {
     "netuid": 98,
@@ -1297,7 +1787,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.001448984956368804,
     "minerBurned": 0,
     "minerShare": 0.6,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.33,
+    "validatorShare": 0.07,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 99,
@@ -1310,7 +1805,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.009066065540537238,
     "minerBurned": 0,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.33,
+    "validatorShare": 0.34,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 100,
@@ -1323,7 +1823,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0021968253422528505,
     "minerBurned": 1,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 101,
@@ -1336,7 +1841,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0028512547723948956,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 102,
@@ -1349,7 +1859,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.002915256889536977,
     "minerBurned": 0.24998855573357748,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 103,
@@ -1362,7 +1877,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.001271307235583663,
     "minerBurned": 0,
     "minerShare": 0.45,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.25,
+    "validatorShare": 0.3,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 104,
@@ -1375,7 +1895,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.004395096097141504,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 105,
@@ -1388,7 +1913,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0032830829732120037,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 106,
@@ -1401,7 +1931,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.001675229985266924,
     "minerBurned": 0,
     "minerShare": 0.37,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.33,
+    "validatorShare": 0.3,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 107,
@@ -1414,7 +1949,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.02000491530634463,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 108,
@@ -1427,7 +1967,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.002084523206576705,
     "minerBurned": 0.8033417257953765,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 110,
@@ -1440,7 +1985,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.027927928138524294,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 111,
@@ -1453,7 +2003,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.00327032757923007,
     "minerBurned": 0.5651483939879454,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.26,
+    "validatorShare": 0.41,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 112,
@@ -1466,7 +2021,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.009330186527222395,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 113,
@@ -1479,7 +2039,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.013148915255442262,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 114,
@@ -1492,7 +2057,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.01771411392837763,
     "minerBurned": 0,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.18,
+    "validatorShare": 0.3,
+    "burnShare": 0.19,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 115,
@@ -1505,7 +2075,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0017646497581154108,
     "minerBurned": 1,
     "minerShare": 0.576,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.33,
+    "validatorShare": 0.094,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 116,
@@ -1518,7 +2093,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.019480197690427303,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 117,
@@ -1531,7 +2111,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.005018102005124092,
     "minerBurned": 0,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.33,
+    "validatorShare": 0.34,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 118,
@@ -1544,7 +2129,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0022206816356629133,
     "minerBurned": 0,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.18,
+    "validatorShare": 0.49,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 119,
@@ -1557,7 +2147,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0017261342145502567,
     "minerBurned": 1,
     "minerShare": 0.576,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.33,
+    "validatorShare": 0.094,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 120,
@@ -1570,7 +2165,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.038035254925489426,
     "minerBurned": 0.0006179432371719831,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0,
+    "validatorShare": 0.36,
+    "burnShare": 0.1299977111467155,
+    "recycleShare": 0,
+    "gammaShare": 0.1
   },
   {
     "netuid": 121,
@@ -1583,7 +2183,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.003080073744058609,
     "minerBurned": 1,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 122,
@@ -1596,7 +2201,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.002287238836288452,
     "minerBurned": 0.09999237048905166,
     "minerShare": 0.64,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.18,
+    "validatorShare": 0.18,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 123,
@@ -1609,7 +2219,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0015615932643413544,
     "minerBurned": 0.5362783245593957,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 124,
@@ -1622,7 +2237,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.006611562101170421,
     "minerBurned": 0,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.18,
+    "validatorShare": 0.49,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 125,
@@ -1635,7 +2255,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0017262455075979233,
     "minerBurned": 0.9437705043106737,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 126,
@@ -1648,7 +2273,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0031840514857321978,
     "minerBurned": 1,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 127,
@@ -1661,7 +2291,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0021379778627306223,
     "minerBurned": 0.8379949645227741,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 128,
@@ -1674,7 +2309,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0026923594996333122,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 129,
@@ -1687,7 +2327,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.004084185929968953,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 130,
@@ -1700,7 +2345,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.006709623849019408,
     "minerBurned": 0,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.3014,
+    "validatorShare": 0.3686,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 131,
@@ -1713,7 +2363,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.004646841902285814,
     "minerBurned": 0.009994659342336155,
     "minerShare": 0.33093333333333336,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.27,
+    "validatorShare": 0.3990666666666667,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 132,
@@ -1726,7 +2381,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.005137318279594183,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 133,
@@ -1739,7 +2399,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.0035622967407107353,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.1939977111467155,
+    "validatorShare": 0.396,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 135,
@@ -1752,7 +2417,12 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.004408995155245066,
     "minerBurned": 0,
     "minerShare": 0.4100022888532845,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.179995422293431,
+    "validatorShare": 0.4100022888532845,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0
   },
   {
     "netuid": 136,
@@ -1765,6 +2435,11 @@ export const SUBNETS: SubnetPoint[] = [
     "emaPrice": 0.000003050547093153,
     "minerBurned": 1,
     "minerShare": 0.33,
-    "emaFromReference": false
+    "emaFromReference": false,
+    "ownerShare": 0.1925,
+    "validatorShare": 0.3975,
+    "burnShare": 0,
+    "recycleShare": 0,
+    "gammaShare": 0.08
   }
 ];
