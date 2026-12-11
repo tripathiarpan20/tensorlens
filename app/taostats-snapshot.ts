@@ -20,6 +20,7 @@ export type TaoStatsSnapshotPayload = {
 
 export type LiveSnapshot = {
   subnets: ModeledSubnetPoint[];
+  inactiveSubnets?: ModeledSubnetPoint[];
   taoUsd: number;
   taoPriceCapturedAt: string;
   capturedAt: string;
@@ -55,6 +56,10 @@ function perToken(value: unknown) {
   return finite(value) / 1_000_000_000;
 }
 
+function optionalBoolean(value: unknown) {
+  return typeof value === "boolean" ? value : null;
+}
+
 function fromI96F32(value: unknown) {
   return finite(value) / I96F32_SCALE;
 }
@@ -71,6 +76,70 @@ export function buildLiveSnapshot(payload: TaoStatsSnapshotPayload): LiveSnapsho
   const hyperparameters = new Map(hyperparameterRows.map((row) => [netuid(row), row]));
   const identities = new Map(identityRows.map((row) => [netuid(row), row]));
   const hasHyperparameters = hyperparameterRows.length > 0;
+
+  const mapSubnetRow = (
+    row: TaoStatsRecord,
+    pool: TaoStatsRecord,
+    eligible: boolean,
+  ): ModeledSubnetPoint => {
+    const id = netuid(row);
+    const moving = pruning.get(id);
+    const hyper = hyperparameters.get(id);
+    const identity = identities.get(id);
+    const identityName = typeof identity?.subnet_name === "string" ? identity.subnet_name.trim() : "";
+    const poolName = typeof pool.name === "string" ? pool.name.trim() : "";
+    const name = identityName && identityName.toLowerCase() !== "unknown"
+      ? identityName
+      : poolName || FALLBACK_NAMES.get(id) || `Subnet ${id}`;
+    const ownerShare = optionalFinite(row.owner_share);
+    const validatorShare = optionalFinite(row.validator_share);
+    const burnShare = optionalFinite(row.burn_share);
+    const recycleShare = optionalFinite(row.recycle_share);
+    const gammaShare = optionalFinite(row.gamma_share);
+    const registrationBlockNumber = optionalFinite(row.registration_block_number ?? moving?.registered_at_block);
+    const startupMode = optionalBoolean(pool.startup_mode);
+    const subnetIsActive = hasHyperparameters
+      ? optionalBoolean(hyper?.subnet_is_active)
+      : startupMode !== null
+        ? !startupMode
+        : optionalBoolean(row.subtoken_enabled);
+    const registrationAllowed = hasHyperparameters
+      ? optionalBoolean(hyper?.registration_allowed)
+      : optionalBoolean(row.registration_allowed) ?? (startupMode !== null ? !startupMode : null);
+    const isImmune = optionalBoolean(moving?.is_immune ?? moving?.immune);
+    const immunityBlocksRemaining = optionalFinite(moving?.immunity_blocks_remaining);
+    const rawRootProp = optionalFinite(pool.root_prop);
+    const totalAlpha = perToken(pool.total_alpha);
+    return {
+      netuid: id,
+      name,
+      spotPrice: Math.max(0, finite(pool.price)),
+      rootProportion: rawRootProp !== null ? Math.min(1, Math.max(0, rawRootProp)) : (totalAlpha <= 0 ? 1 : 0),
+      totalAlpha,
+      totalTao: perToken(pool.tao_in_pool ?? pool.total_tao),
+      emissionEnabled: eligible && pool.subnet_emission_enabled === true,
+      emaPrice: moving ? Math.max(0, fromI96F32(moving.moving_price)) : 0,
+      minerBurned: Math.min(1, Math.max(0, finite(row.incentive_burn))),
+      minerShare: resolveMinerShare(optionalFinite(row.miner_share), MINER_FRACTION),
+      ...(ownerShare !== null ? { ownerShare: Math.min(1, Math.max(0, ownerShare)) } : {}),
+      ...(validatorShare !== null ? { validatorShare: Math.min(1, Math.max(0, validatorShare)) } : {}),
+      ...(burnShare !== null ? { burnShare: Math.min(1, Math.max(0, burnShare)) } : {}),
+      ...(recycleShare !== null ? { recycleShare: Math.min(1, Math.max(0, recycleShare)) } : {}),
+      ...(gammaShare !== null ? { gammaShare: Math.min(1, Math.max(0, gammaShare)) } : {}),
+      ...(registrationBlockNumber !== null && registrationBlockNumber >= 0
+        ? { registrationBlockNumber: Math.trunc(registrationBlockNumber) }
+        : {}),
+      ...(startupMode !== null ? { startupMode } : {}),
+      ...(subnetIsActive !== null ? { subnetIsActive } : {}),
+      ...(registrationAllowed !== null ? { registrationAllowed } : {}),
+      ...(isImmune !== null ? { isImmune } : {}),
+      ...(immunityBlocksRemaining !== null && immunityBlocksRemaining >= 0
+        ? { immunityBlocksRemaining: Math.trunc(immunityBlocksRemaining) }
+        : {}),
+      emissionEligible: eligible,
+      emaFromReference: false,
+    };
+  };
 
   const subnets = subnetRows
     .filter((row) => {
@@ -98,42 +167,25 @@ export function buildLiveSnapshot(payload: TaoStatsSnapshotPayload): LiveSnapsho
         && Boolean(pool)
         && pruning.has(id);
     })
-    .map((row): ModeledSubnetPoint => {
-      const id = netuid(row);
-      const pool = pools.get(id)!;
-      const moving = pruning.get(id)!;
-      const identity = identities.get(id);
-      const identityName = typeof identity?.subnet_name === "string" ? identity.subnet_name.trim() : "";
-      const poolName = typeof pool.name === "string" ? pool.name.trim() : "";
-      const name = identityName && identityName.toLowerCase() !== "unknown"
-        ? identityName
-        : poolName || FALLBACK_NAMES.get(id) || `Subnet ${id}`;
-      const ownerShare = optionalFinite(row.owner_share);
-      const validatorShare = optionalFinite(row.validator_share);
-      const burnShare = optionalFinite(row.burn_share);
-      const recycleShare = optionalFinite(row.recycle_share);
-      const gammaShare = optionalFinite(row.gamma_share);
-      return {
-        netuid: id,
-        name,
-        spotPrice: finite(pool.price),
-        rootProportion: finite(pool.root_prop),
-        totalAlpha: perToken(pool.total_alpha),
-        totalTao: perToken(pool.tao_in_pool ?? pool.total_tao),
-        emissionEnabled: pool.subnet_emission_enabled === true,
-        emaPrice: fromI96F32(moving.moving_price),
-        minerBurned: Math.min(1, Math.max(0, finite(row.incentive_burn))),
-        minerShare: resolveMinerShare(optionalFinite(row.miner_share), MINER_FRACTION),
-        ...(ownerShare !== null ? { ownerShare: Math.min(1, Math.max(0, ownerShare)) } : {}),
-        ...(validatorShare !== null ? { validatorShare: Math.min(1, Math.max(0, validatorShare)) } : {}),
-        ...(burnShare !== null ? { burnShare: Math.min(1, Math.max(0, burnShare)) } : {}),
-        ...(recycleShare !== null ? { recycleShare: Math.min(1, Math.max(0, recycleShare)) } : {}),
-        ...(gammaShare !== null ? { gammaShare: Math.min(1, Math.max(0, gammaShare)) } : {}),
-        emaFromReference: false,
-      };
-    })
+    .map((row) => mapSubnetRow(row, pools.get(netuid(row))!, true))
     .filter((subnet) => subnet.emaPrice >= 0 && subnet.spotPrice > 0)
     .sort((a, b) => a.netuid - b.netuid);
+
+  const eligibleNetuids = new Set(subnets.map((subnet) => subnet.netuid));
+  const inactiveByNetuid = new Map<number, ModeledSubnetPoint>();
+  for (const row of subnetRows) {
+    const id = netuid(row);
+    if (id <= 0 || eligibleNetuids.has(id)) continue;
+    const pool = pools.get(id);
+    if (!pool) continue;
+    inactiveByNetuid.set(id, mapSubnetRow(row, pool, false));
+  }
+  for (const pool of poolRows) {
+    const id = netuid(pool);
+    if (id <= 0 || eligibleNetuids.has(id) || inactiveByNetuid.has(id)) continue;
+    inactiveByNetuid.set(id, mapSubnetRow({ netuid: id }, pool, false));
+  }
+  const inactiveSubnets = [...inactiveByNetuid.values()].sort((a, b) => a.netuid - b.netuid);
 
   if (!subnets.length) throw new Error("TaoStats returned no eligible subnet records.");
 
@@ -150,6 +202,7 @@ export function buildLiveSnapshot(payload: TaoStatsSnapshotPayload): LiveSnapsho
 
   return {
     subnets,
+    inactiveSubnets,
     taoUsd,
     taoPriceCapturedAt: typeof price.created_at === "string"
       ? price.created_at

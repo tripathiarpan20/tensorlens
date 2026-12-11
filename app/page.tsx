@@ -20,6 +20,7 @@ import {
   alphaEmissionRate,
   applyAlphaPriceScenario,
   buildEmissionWeightPreset,
+  buildSimulationNetwork,
   calculateEmissionRouting,
   calculateEmissionSplitBreakdown,
   calculateGrossAllocationGapUsd,
@@ -30,7 +31,10 @@ import {
   deriveNetworkRootStakeWeight,
   deriveRankGateBar,
   estimateLpCeilingAndMaturity,
+  estimateSubnetMaturityPeriod,
   getEmissionWeightBounds,
+  getSubnetEmissionStatus,
+  isSubnetEmissionsDisabled,
   projectRootPropMaturity,
   resolveMinerShare,
   resolveSubnetEmissionWeights,
@@ -135,6 +139,24 @@ function shortDate(value: string) {
     timeZone: "UTC",
     timeZoneName: "short",
   }).format(new Date(value));
+}
+
+function formatMaturityDuration(days: number | null) {
+  if (days === null || !Number.isFinite(days)) return "> 15 yr";
+  if (days <= 0.5) return "Reached";
+  if (days < 60) return `${Math.round(days)}d`;
+  if (days < 730) return `${Math.round(days)}d (${(days / 30.4375).toFixed(1)} mo)`;
+  return `${(days / 365.25).toFixed(1)} yr (${Math.round(days)}d)`;
+}
+
+function disabledSubnetOptionLabel(subnet: ModeledSubnetPoint) {
+  const status = getSubnetEmissionStatus(subnet);
+  const tag = status === "startup"
+    ? "Startup · Emissions off"
+    : status === "inactive"
+      ? "Inactive · Emissions off"
+      : "Emissions off";
+  return `SN${subnet.netuid} · ${subnet.name} · ${tag} · ${(subnet.rootProportion * 100).toFixed(1)}% root_prop`;
 }
 
 function formatMaturityEta(days: number | null) {
@@ -896,6 +918,7 @@ function Slider({
   step,
   onChange,
   describedBy,
+  disabled = false,
 }: {
   label: string;
   value: number;
@@ -905,9 +928,10 @@ function Slider({
   step: number;
   onChange: (value: number) => void;
   describedBy?: string;
+  disabled?: boolean;
 }) {
   return (
-    <label className="range-label">
+    <label className={`range-label ${disabled ? "is-disabled" : ""}`}>
       <span>{label}</span><output>{display}</output>
       <input
         type="range"
@@ -915,6 +939,7 @@ function Slider({
         max={max}
         step={step}
         value={value}
+        disabled={disabled}
         onChange={(event) => onChange(Number(event.target.value))}
         aria-describedby={describedBy}
       />
@@ -1017,13 +1042,39 @@ function SplitSlotControl({
 export default function Home() {
   const [activeTab, setActiveTab] = useState<"surfaces" | "maturity">("surfaces");
   const [selectedNetuid, setSelectedNetuid] = useState(51);
+  const [subnetFilter, setSubnetFilter] = useState<"all" | "enabled" | "disabled">("all");
+  const [simulateEnabled, setSimulateEnabled] = useState(false);
   const [snapshot, setSnapshot] = useState<LiveSnapshot | null>(null);
   const [gateRank, setGateRank] = useState(FALLBACK_GATE_RANK);
   const modelSubnets = snapshot?.subnets ?? FALLBACK_SUBNETS;
+  const inactiveSubnets = useMemo(
+    () => snapshot?.inactiveSubnets ?? [],
+    [snapshot],
+  );
+  const allSubnets = useMemo(
+    () => [...modelSubnets, ...inactiveSubnets].sort((a, b) => a.netuid - b.netuid),
+    [inactiveSubnets, modelSubnets],
+  );
   const enabledSubnets = useMemo(
-    () => modelSubnets.filter((subnet) => subnet.emissionEnabled),
+    () => modelSubnets.filter((subnet) => !isSubnetEmissionsDisabled(subnet)),
     [modelSubnets],
   );
+  const disabledSubnets = useMemo(
+    () => allSubnets.filter((subnet) => isSubnetEmissionsDisabled(subnet)),
+    [allSubnets],
+  );
+  const availableGateRanks = Math.max(1, modelSubnets.filter(
+    (subnet) => subnet.emaPrice > 0 && subnet.minerBurned < 1,
+  ).length);
+  const defaultGateRank = snapshot?.gateRank ?? FALLBACK_GATE_RANK;
+  const effectiveGateRank = gateRank === 0 ? 0 : Math.min(gateRank, availableGateRanks);
+  // Derive from the loaded network, never the moving burn or price scenario.
+  const gateBar = useMemo(() => effectiveGateRank === 0 ? 0
+    : effectiveGateRank === defaultGateRank ? snapshot?.gateBar ?? FALLBACK_GATE_BAR
+    : deriveRankGateBar(modelSubnets, effectiveGateRank),
+  [defaultGateRank, effectiveGateRank, modelSubnets, snapshot]);
+  const gateExponent = snapshot?.gateExponent ?? FALLBACK_GATE_EXPONENT;
+  const taoUsdRate = snapshot?.taoUsd ?? FALLBACK_TAO_USD;
   const networkRootStakeWeight = useMemo(
     () => deriveNetworkRootStakeWeight(modelSubnets),
     [modelSubnets],
@@ -1039,38 +1090,38 @@ export default function Home() {
   const [maturityRootStakeDeltaPct, setMaturityRootStakeDeltaPct] = useState(0);
   const [maturityChartMode, setMaturityChartMode] = useState<MaturityChartMode>("root-prop");
   const [maturityScrubIndex, setMaturityScrubIndex] = useState<number | null>(null);
-  const availableGateRanks = Math.max(1, modelSubnets.filter(
-    (subnet) => subnet.emaPrice > 0 && subnet.minerBurned < 1,
-  ).length);
-  const defaultGateRank = snapshot?.gateRank ?? FALLBACK_GATE_RANK;
-  const effectiveGateRank = gateRank === 0 ? 0 : Math.min(gateRank, availableGateRanks);
-  // Derive from the loaded network, never the moving burn or price scenario.
-  const gateBar = useMemo(() => effectiveGateRank === 0 ? 0
-    : effectiveGateRank === defaultGateRank ? snapshot?.gateBar ?? FALLBACK_GATE_BAR
-    : deriveRankGateBar(modelSubnets, effectiveGateRank),
-  [defaultGateRank, effectiveGateRank, modelSubnets, snapshot]);
-  const gateExponent = snapshot?.gateExponent ?? FALLBACK_GATE_EXPONENT;
-  const taoUsdRate = snapshot?.taoUsd ?? FALLBACK_TAO_USD;
   const referenceSubnet = useMemo(
-    () => modelSubnets.find((subnet) => subnet.netuid === selectedNetuid)
+    () => allSubnets.find((subnet) => subnet.netuid === selectedNetuid)
       ?? enabledSubnets[0]
-      ?? modelSubnets[0],
-    [enabledSubnets, modelSubnets, selectedNetuid],
+      ?? allSubnets[0],
+    [allSubnets, enabledSubnets, selectedNetuid],
   );
+  const isSelectedDisabled = isSubnetEmissionsDisabled(referenceSubnet);
+  const emissionsCurrentlyOff = isSelectedDisabled && !simulateEnabled;
   const [burnPercent, setBurnPercent] = useState(referenceSubnet.minerBurned * 100);
   const [priceEnabled, setPriceEnabled] = useState(false);
   const [targetPriceInput, setTargetPriceInput] = useState("");
   const [scaleEma, setScaleEma] = useState(true);
   const targetPrice = Number(targetPriceInput);
   const validTargetPrice = targetPriceInput.trim() !== "" && Number.isFinite(targetPrice) && targetPrice >= 1e-9;
-  const scenarioSubnets = useMemo(
-    () => applyAlphaPriceScenario(modelSubnets, referenceSubnet.netuid,
-      priceEnabled && validTargetPrice ? targetPrice : null, scaleEma),
-    [modelSubnets, referenceSubnet.netuid, priceEnabled, validTargetPrice, targetPrice, scaleEma],
+  const targetPriceArg = priceEnabled && validTargetPrice ? targetPrice : null;
+  const priceAdjustedModelSubnets = useMemo(
+    () => applyAlphaPriceScenario(modelSubnets, referenceSubnet.netuid, targetPriceArg, scaleEma),
+    [modelSubnets, referenceSubnet.netuid, targetPriceArg, scaleEma],
   );
+  const priceAdjustedReference = useMemo(
+    () => priceAdjustedModelSubnets.find((subnet) => subnet.netuid === referenceSubnet.netuid)
+      ?? applyAlphaPriceScenario([referenceSubnet], referenceSubnet.netuid, targetPriceArg, scaleEma)[0],
+    [priceAdjustedModelSubnets, referenceSubnet, targetPriceArg, scaleEma],
+  );
+  const simulation = useMemo(
+    () => buildSimulationNetwork(priceAdjustedModelSubnets, priceAdjustedReference, simulateEnabled),
+    [priceAdjustedModelSubnets, priceAdjustedReference, simulateEnabled],
+  );
+  const scenarioSubnets = simulation.subnets;
   const baseSelectedSubnet: ModeledSubnetPoint = scenarioSubnets.find(
     (subnet) => subnet.netuid === referenceSubnet.netuid,
-  )!;
+  ) ?? priceAdjustedReference;
   const referenceWeights = useMemo(
     () => resolveSubnetEmissionWeights(baseSelectedSubnet),
     [baseSelectedSubnet],
@@ -1202,6 +1253,15 @@ export default function Home() {
     BLOCKS_PER_DAY,
     networkMatureRootProp,
   );
+  const slotMaturity = useMemo(
+    () => estimateSubnetMaturityPeriod(selectedSubnet, networkRootStakeWeight, {
+      matureRootProportion: networkMatureRootProp,
+      currentBlock: snapshot?.blockMax ?? FALLBACK_LIVE_BLOCK,
+      blocksPerDay: BLOCKS_PER_DAY,
+      recycleShare: activeWeights.recycle,
+    }),
+    [activeWeights.recycle, networkMatureRootProp, networkRootStakeWeight, selectedSubnet, snapshot?.blockMax],
+  );
   const effectiveMaturityRecycle = maturityRecycleOverride !== null
     ? maturityRecycleOverride / 100
     : activeWeights.recycle;
@@ -1226,28 +1286,32 @@ export default function Home() {
   const youngestCohortRows = useMemo(
     () => activeTab !== "maturity"
       ? []
-      : [...enabledSubnets]
+      : [...allSubnets]
         .sort((a, b) => b.rootProportion - a.rootProportion)
         .slice(0, 8)
         .map((subnet) => {
+          const disabled = isSubnetEmissionsDisabled(subnet);
+          const status = getSubnetEmissionStatus(subnet);
           const quick = projectRootPropMaturity({
             currentAlpha: subnet.totalAlpha,
             currentRootProportion: subnet.rootProportion,
             rootStakeWeight: networkRootStakeWeight,
-            taoPerBlock: calculateTaoShare(modelSubnets, gateBar, gateExponent, subnet.netuid, subnet.minerBurned) * BLOCK_EMISSION_TAO,
+            taoPerBlock: disabled
+              ? 0
+              : calculateTaoShare(modelSubnets, gateBar, gateExponent, subnet.netuid, subnet.minerBurned) * BLOCK_EMISSION_TAO,
             spotPrice: subnet.spotPrice,
             minerShare: resolveMinerShare(subnet.minerShare, MINER_FRACTION),
             minerBurn: subnet.minerBurned,
             recycleShare: subnet.recycleShare ?? 0,
-            regime: "active",
+            regime: disabled ? "alpha-out-only" : "active",
             targetRootProportion: networkMatureRootProp,
             matureReferenceRootProportion: networkMatureRootProp,
             horizonDays: 365,
             blocksPerDay: BLOCKS_PER_DAY,
           });
-          return { subnet, targetEtaDays: quick.targetEtaDays };
+          return { subnet, status, disabled, targetEtaDays: quick.targetEtaDays };
         }),
-    [activeTab, enabledSubnets, gateBar, gateExponent, modelSubnets, networkMatureRootProp, networkRootStakeWeight],
+    [activeTab, allSubnets, gateBar, gateExponent, modelSubnets, networkMatureRootProp, networkRootStakeWeight],
   );
   const scrubbedPoint = maturityProjection && maturityScrubIndex !== null
     ? maturityProjection.series[Math.min(maturityProjection.series.length - 1, Math.max(0, maturityScrubIndex))] ?? null
@@ -1292,16 +1356,27 @@ export default function Home() {
 
   const resetScenario = () => setBurnPercent(selectedSubnet.minerBurned * 100);
   const selectSubnet = (nextNetuid: number) => {
-    const nextSubnet = modelSubnets.find((subnet) => subnet.netuid === nextNetuid);
+    const nextSubnet = allSubnets.find((subnet) => subnet.netuid === nextNetuid);
     if (!nextSubnet) return;
     resetPriceScenario();
     resetSplitScenario(nextSubnet);
+    setSimulateEnabled(false);
     setMaturityRecycleOverride(null);
     setMaturityScrubIndex(null);
     setSelectedNetuid(nextNetuid);
     setBurnPercent(nextSubnet.minerBurned * 100);
   };
+  const changeSubnetFilter = (nextFilter: "all" | "enabled" | "disabled") => {
+    setSubnetFilter(nextFilter);
+    if (nextFilter === "disabled" && disabledSubnets.length > 0 && !isSelectedDisabled) {
+      selectSubnet(disabledSubnets[0].netuid);
+    } else if (nextFilter === "enabled" && enabledSubnets.length > 0 && isSelectedDisabled) {
+      const preferred = enabledSubnets.find((subnet) => subnet.netuid === 51) ?? enabledSubnets[0];
+      selectSubnet(preferred.netuid);
+    }
+  };
   const setSharePercent = (value: number) => {
+    if (emissionsCurrentlyOff) return;
     setBurnPercent(
       solveBurnForShare(scenarioSubnets, gateBar, gateExponent, selectedSubnet.netuid, value / 100) * 100,
     );
@@ -1321,10 +1396,13 @@ export default function Home() {
         throw new Error(result.error ?? "TaoStats returned an invalid snapshot.");
       }
       resetPriceScenario();
+      setSimulateEnabled(false);
+      setMaturityRecycleOverride(null);
+      setMaturityScrubIndex(null);
       setSnapshot(result);
-      const nextSubnet = result.subnets.find(
-        (subnet) => subnet.netuid === selectedNetuid && subnet.emissionEnabled,
-      ) ?? result.subnets.find((subnet) => subnet.netuid === 51 && subnet.emissionEnabled)
+      const nextAll = [...result.subnets, ...(result.inactiveSubnets ?? [])];
+      const nextSubnet = nextAll.find((subnet) => subnet.netuid === selectedNetuid)
+        ?? result.subnets.find((subnet) => subnet.netuid === 51 && subnet.emissionEnabled)
         ?? result.subnets.find((subnet) => subnet.netuid === 64 && subnet.emissionEnabled)
         ?? result.subnets.find((subnet) => subnet.emissionEnabled)
         ?? result.subnets[0];
@@ -1365,14 +1443,74 @@ export default function Home() {
       <section className="selector-band is-primary-selector" aria-label="Choose a subnet">
         <div>
           <span><strong>CHOOSE A SUBNET</strong></span>
-          <p>The model includes {modelSubnets.length} eligible pools; every burn change renormalizes the complete network.</p>
+          <p>
+            The model includes {modelSubnets.length} eligible pools ({enabledSubnets.length} emissions on
+            {disabledSubnets.length > 0
+              ? `, ${disabledSubnets.length} emissions off / for sale`
+              : " · connect a TaoStats key to also load live emission-disabled & startup subnets for sale"}
+            ); every burn change renormalizes the complete network.
+          </p>
+          <div className="subnet-filter-row" role="group" aria-label="Filter subnets by emission status">
+            <button
+              type="button"
+              className={`subnet-filter-btn ${subnetFilter === "all" ? "is-active" : ""}`}
+              aria-pressed={subnetFilter === "all"}
+              onClick={() => changeSubnetFilter("all")}
+            >
+              All ({allSubnets.length})
+            </button>
+            <button
+              type="button"
+              className={`subnet-filter-btn ${subnetFilter === "enabled" ? "is-active" : ""}`}
+              aria-pressed={subnetFilter === "enabled"}
+              onClick={() => changeSubnetFilter("enabled")}
+            >
+              Emissions on ({enabledSubnets.length})
+            </button>
+            <button
+              type="button"
+              className={`subnet-filter-btn ${subnetFilter === "disabled" ? "is-active" : ""}`}
+              aria-pressed={subnetFilter === "disabled"}
+              disabled={disabledSubnets.length === 0}
+              onClick={() => changeSubnetFilter("disabled")}
+            >
+              Emissions off / For sale ({disabledSubnets.length})
+            </button>
+          </div>
         </div>
         <label>
           <span className="sr-only">Subnet</span>
           <select value={selectedNetuid} onChange={(event) => selectSubnet(Number(event.target.value))}>
-            {enabledSubnets.map((subnet) => (
-              <option value={subnet.netuid} key={subnet.netuid}>SN{subnet.netuid} · {subnet.name}</option>
-            ))}
+            {subnetFilter !== "disabled" && (
+              disabledSubnets.length > 0 && subnetFilter === "all"
+                ? (
+                  <optgroup label={`Emissions enabled (${enabledSubnets.length})`}>
+                    {enabledSubnets.map((subnet) => (
+                      <option value={subnet.netuid} key={subnet.netuid}>SN{subnet.netuid} · {subnet.name}</option>
+                    ))}
+                  </optgroup>
+                )
+                : enabledSubnets.map((subnet) => (
+                  <option value={subnet.netuid} key={subnet.netuid}>SN{subnet.netuid} · {subnet.name}</option>
+                ))
+            )}
+            {subnetFilter !== "enabled" && disabledSubnets.length > 0 && (
+              subnetFilter === "all"
+                ? (
+                  <optgroup label={`Emissions disabled / For sale (${disabledSubnets.length})`}>
+                    {disabledSubnets.map((subnet) => (
+                      <option value={subnet.netuid} key={subnet.netuid}>
+                        {disabledSubnetOptionLabel(subnet)}
+                      </option>
+                    ))}
+                  </optgroup>
+                )
+                : disabledSubnets.map((subnet) => (
+                  <option value={subnet.netuid} key={subnet.netuid}>
+                    {disabledSubnetOptionLabel(subnet)}
+                  </option>
+                ))
+            )}
           </select>
         </label>
       </section>
@@ -1380,15 +1518,23 @@ export default function Home() {
       <section className="snapshot-bar" aria-label="Current network snapshot">
         <article><span>TAO / USD</span><b>{`$${taoUsdRate.toFixed(2)}`}</b><small>as at {shortDate(snapshot?.taoPriceCapturedAt ?? FALLBACK_TAO_PRICE_CAPTURE)}</small></article>
         <article><span>BLOCK EMISSION</span><b>{BLOCK_EMISSION_TAO.toFixed(2)} τ</b><small>{BLOCKS_PER_DAY.toLocaleString()} blocks / day</small></article>
-        <article><span>ACTIVE MODEL</span><b>SN{selectedSubnet.netuid}</b><small>{selectedSubnet.name}</small></article>
-        <article><span>ROOT PROPORTION</span><b>{(selectedSubnet.rootProportion * 100).toFixed(2)}%</b><small>live cap input</small></article>
+        <article>
+          <span>ACTIVE MODEL</span>
+          <b>SN{selectedSubnet.netuid}</b>
+          <small>{selectedSubnet.name}{isSelectedDisabled ? ` · ${slotMaturity.statusLabel}` : ""}</small>
+        </article>
+        <article>
+          <span>ROOT PROPORTION</span>
+          <b>{(selectedSubnet.rootProportion * 100).toFixed(2)}%</b>
+          <small>{(selectedSubnet.totalAlpha / 1_000_000).toFixed(2)}M α issued · {slotMaturity.isMature ? "mature slot" : "maturing slot"}</small>
+        </article>
       </section>
 
       <div className={`data-state-strip ${snapshot ? "is-live" : "is-fallback"}`} role="status">
         <span>{snapshot ? "LIVE INPUTS" : "HISTORICAL FALLBACK"}</span>
         <p>{snapshot
-          ? `TaoStats feeds reconciled across blocks ${snapshot.blockMin.toLocaleString()}–${snapshot.blockMax.toLocaleString()}.`
-          : "These bundled values are for offline display only. Enter a TaoStats key below and choose Load live before comparing emissions."}</p>
+          ? `TaoStats feeds reconciled across blocks ${snapshot.blockMin.toLocaleString()}–${snapshot.blockMax.toLocaleString()}${disabledSubnets.length > 0 ? ` · ${disabledSubnets.length} emission-disabled / startup subnets available for inspection.` : "."}`
+          : "These bundled values are for offline display only. Enter a TaoStats key below and choose Load live before comparing emissions or inspecting live subnets for sale."}</p>
       </div>
 
       <div
@@ -1436,6 +1582,135 @@ export default function Home() {
         </button>
       </div>
 
+      {isSelectedDisabled && (
+        <section className="disabled-slot-panel" aria-label="Emission-disabled subnet maturity and for-sale overview">
+          <div className="disabled-slot-head">
+            <div>
+              <span className="disabled-slot-eyebrow">SUBNET FOR SALE / EMISSIONS DISABLED · MATURITY INSPECTOR</span>
+              <h2>SN{selectedSubnet.netuid} · {selectedSubnet.name}</h2>
+              <p>
+                {slotMaturity.status === "startup"
+                  ? "This subnet is in startup mode (not yet started via start_call). It currently receives 0 τ/day TAO allocation and 0 α_in/day pool injection; alpha issuance stays paused until activation."
+                  : slotMaturity.status === "inactive"
+                    ? "This subnet is currently inactive or closed to registration, so it receives 0 τ/day TAO allocation and is excluded from the active EMA pool."
+                    : "Root governance has disabled TAO emissions on this active subnet. Its TAO share is redistributed to enabled subnets (0 τ/day and 0 α_in/day), while participant alpha_out continues to accrue."}
+              </p>
+            </div>
+            <div className="disabled-slot-badges">
+              <span className="slot-badge is-disabled">{slotMaturity.statusLabel.toUpperCase()}</span>
+              {slotMaturity.isImmune !== null && (
+                <span className={`slot-badge ${slotMaturity.isImmune ? "is-immune" : "is-exposed"}`}>
+                  {slotMaturity.isImmune
+                    ? slotMaturity.immunityDaysRemaining !== null
+                      ? `IMMUNE · ${Math.ceil(slotMaturity.immunityDaysRemaining)}D LEFT`
+                      : "IMMUNE"
+                    : "PAST IMMUNITY"}
+                </span>
+              )}
+              {simulateEnabled && <span className="slot-badge is-simulated">SIMULATED · EMISSIONS ON</span>}
+            </div>
+          </div>
+
+          <div className="maturity-progress-wrap">
+            <div className="maturity-progress-head">
+              <span>ALPHA ISSUANCE MATURITY PROGRESS (TOWARD {(slotMaturity.matureRootProportion * 100).toFixed(1)}% MATURE ROOT_PROP)</span>
+              <strong>{(slotMaturity.maturityProgress * 100).toFixed(1)}% · {(slotMaturity.currentAlpha / 1_000_000).toFixed(2)}M / {(slotMaturity.matureTargetAlpha / 1_000_000).toFixed(2)}M α</strong>
+            </div>
+            <div
+              className="maturity-progress-bar"
+              role="progressbar"
+              aria-valuenow={Math.round(slotMaturity.maturityProgress * 100)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="Alpha issuance maturity progress toward mature root proportion"
+            >
+              <span style={{ width: `${slotMaturity.maturityProgress * 100}%` }} />
+            </div>
+          </div>
+
+          <div className="disabled-slot-grid">
+            <article>
+              <span>CURRENT ROOT PROP</span>
+              <b>{(slotMaturity.currentRootProportion * 100).toFixed(2)}%</b>
+              <small>Root validator baseline {(0.41 * slotMaturity.currentRootProportion * 100).toFixed(2)}%</small>
+            </article>
+            <article>
+              <span>REMAINING α TO MATURE</span>
+              <b>{slotMaturity.remainingAlpha <= 0 ? "0 α" : `${(slotMaturity.remainingAlpha / 1_000_000).toFixed(2)}M α`}</b>
+              <small>Target {(slotMaturity.matureTargetAlpha / 1_000_000).toFixed(2)}M α at {(slotMaturity.matureRootProportion * 100).toFixed(1)}% root_prop</small>
+            </article>
+            <article>
+              <span>EST. MATURITY (α_OUT ONLY)</span>
+              <b>{formatMaturityDuration(slotMaturity.daysToMatureDisabled)}</b>
+              <small>{slotMaturity.status === "startup" ? "Once activated · 1 α/block (no α_in)" : "Emissions off · 1 α/block minus recycle"}</small>
+            </article>
+            <article>
+              <span>EST. MATURITY (MAX CAP)</span>
+              <b>{formatMaturityDuration(slotMaturity.daysToMatureMaxInjection)}</b>
+              <small>Fastest path once emissions turn on (α_out + capped α_in)</small>
+            </article>
+            {slotMaturity.registrationBlockNumber !== null && (
+              <article>
+                <span>REGISTRATION AGE</span>
+                <b>{slotMaturity.ageDays !== null ? `${Math.round(slotMaturity.ageDays)}d` : `Block ${slotMaturity.registrationBlockNumber.toLocaleString()}`}</b>
+                <small>Registered block #{slotMaturity.registrationBlockNumber.toLocaleString()}{slotMaturity.ageBlocks !== null ? ` · ${slotMaturity.ageBlocks.toLocaleString()} blocks` : ""}</small>
+              </article>
+            )}
+            <article>
+              <span>POOL RESERVES</span>
+              <b>{compactTao(selectedSubnet.totalTao)}</b>
+              <small>{selectedSubnet.spotPrice > 0 ? `Spot ${selectedSubnet.spotPrice.toFixed(6)} τ/α` : "No spot price yet — use target price below"}</small>
+            </article>
+          </div>
+
+          {activeTab === "surfaces" && (
+            <div className="maturity-milestones" aria-label="Root proportion maturity milestones">
+              {slotMaturity.milestones.map((milestone) => (
+                <div className={`maturity-milestone ${milestone.reached ? "is-reached" : ""}`} key={milestone.rootProportion}>
+                  <span>{(milestone.rootProportion * 100).toFixed(milestone.rootProportion < 0.14 ? 1 : 0)}% root_prop</span>
+                  <b>{milestone.reached ? "Reached" : formatMaturityDuration(milestone.daysDisabled)}</b>
+                  <small>
+                    {milestone.reached
+                      ? `${(milestone.targetAlpha / 1_000_000).toFixed(2)}M α passed`
+                      : `Max cap: ${formatMaturityDuration(milestone.daysMaxInjection)}`}
+                  </small>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="disabled-slot-sim">
+            <div className="disabled-slot-sim-row">
+              <label className="price-toggle">
+                <input
+                  type="checkbox"
+                  checked={simulateEnabled}
+                  onChange={(event) => setSimulateEnabled(event.target.checked)}
+                />
+                Preview economics if emissions were enabled on SN{selectedSubnet.netuid}
+                <em className="ownership-tag is-chain">Hypothetical scenario</em>
+              </label>
+              {activeTab === "surfaces" && (
+                <button
+                  type="button"
+                  className="disabled-slot-maturity-cta"
+                  onClick={() => setActiveTab("maturity")}
+                >
+                  Open Root Prop Maturity curve →
+                </button>
+              )}
+            </div>
+            <p>
+              {simulateEnabled
+                ? simulation.usedSpotAsEmaProxy
+                  ? "Simulating SN" + selectedSubnet.netuid + " as emission-enabled against the fixed loaded θ gate. Because moving price is 0, spot price is used as a hypothetical EMA proxy (adjust via Model target alpha price on the Surfaces tab)."
+                  : "Simulating SN" + selectedSubnet.netuid + " as emission-enabled against the fixed loaded θ gate. All other subnets and the loaded gate midpoint stay unchanged."
+                : "Turn this on to model what SN" + selectedSubnet.netuid + "'s TAO share, LP ceiling, buyback crossover, and net chain-buy pressure would look like once emissions are turned on (keeping the live θ gate fixed)."}
+            </p>
+          </div>
+        </section>
+      )}
+
       {activeTab === "maturity" && maturityProjection && (
         <section
           id="panel-maturity"
@@ -1457,22 +1732,26 @@ export default function Home() {
               <small>
                 {maturityProjection.targetEtaDays === 0
                   ? `Already at or below ${maturityTargetPct.toFixed(1)}% root_prop`
-                  : `Est. ${projectedCalendarDate(captureIso, maturityProjection.targetEtaDays)}${maturityProjection.recycleDelayDays && maturityProjection.recycleDelayDays >= 1 ? ` · +${Math.round(maturityProjection.recycleDelayDays)}d from recycle` : ""}`}
+                  : `${slotMaturity.status === "startup" && !simulateEnabled ? "Once activated · " : ""}Est. ${projectedCalendarDate(captureIso, maturityProjection.targetEtaDays)}${maturityProjection.recycleDelayDays && maturityProjection.recycleDelayDays >= 1 ? ` · +${Math.round(maturityProjection.recycleDelayDays)}d from recycle` : ""}`}
               </small>
             </article>
             <article>
               <span>BUYBACK CROSSOVER</span>
               <b className={maturityProjection.buybackCrossoverDays === 0 ? "is-pos" : ""}>
-                {maturityProjection.buybackCrossoverDays === 0
-                  ? "Active now"
-                  : maturityProjection.buybackCrossoverDays !== null
-                    ? formatMaturityEta(maturityProjection.buybackCrossoverDays)
-                    : "No TAO cap cross"}
+                {emissionsCurrentlyOff
+                  ? "Emissions off"
+                  : maturityProjection.buybackCrossoverDays === 0
+                    ? "Active now"
+                    : maturityProjection.buybackCrossoverDays !== null
+                      ? formatMaturityEta(maturityProjection.buybackCrossoverDays)
+                      : "No TAO cap cross"}
               </b>
               <small>
-                {maturityProjection.buybackCrossoverRootProp !== null
-                  ? `Cap binds below ${(maturityProjection.buybackCrossoverRootProp * 100).toFixed(1)}% root_prop`
-                  : "Requires positive TAO emission and spot price"}
+                {emissionsCurrentlyOff
+                  ? "Enable preview above to model live TAO cap crossover"
+                  : maturityProjection.buybackCrossoverRootProp !== null
+                    ? `Cap binds below ${(maturityProjection.buybackCrossoverRootProp * 100).toFixed(1)}% root_prop`
+                    : "Requires positive TAO emission and spot price"}
               </small>
             </article>
             <article>
@@ -1718,19 +1997,22 @@ export default function Home() {
             <div className="maturity-table-head">
               <div>
                 <span>YOUNGEST SLOTS IN LOADED NETWORK</span>
-                <h3>Click a young subnet to inspect its root_prop maturity curve</h3>
+                <h3>Click a young or for-sale subnet to inspect its root_prop maturity curve</h3>
               </div>
-              <small>Sorted by highest root_prop · Finney mature 25th-pct baseline {(networkMatureRootProp * 100).toFixed(1)}%</small>
+              <small>Sorted by highest root_prop (includes emission-disabled / startup slots) · Finney mature baseline {(networkMatureRootProp * 100).toFixed(1)}%</small>
             </div>
             <div className="maturity-cohort-grid">
-              {youngestCohortRows.map(({ subnet, targetEtaDays }) => (
+              {youngestCohortRows.map(({ subnet, status, disabled, targetEtaDays }) => (
                 <button
                   type="button"
                   key={subnet.netuid}
                   className={`cohort-chip ${subnet.netuid === selectedSubnet.netuid ? "is-selected" : ""}`}
                   onClick={() => selectSubnet(subnet.netuid)}
                 >
-                  <span>SN{subnet.netuid} · {subnet.name}</span>
+                  <span>
+                    SN{subnet.netuid} · {subnet.name}
+                    {disabled && <em>{status === "startup" ? "Startup" : "Off"}</em>}
+                  </span>
                   <b>{(subnet.rootProportion * 100).toFixed(1)}% root_prop</b>
                   <small>{(subnet.totalAlpha / 1_000_000).toFixed(2)}M α · ETA {formatMaturityEta(targetEtaDays)}</small>
                 </button>
@@ -1742,7 +2024,6 @@ export default function Home() {
 
       {activeTab === "surfaces" && (
         <div id="panel-surfaces" role="tabpanel" aria-labelledby="tab-surfaces">
-
       <section className="selector-band is-secondary-selector" aria-label="Network theta gate visualization">
         <div>
           <span>NETWORK THETA GATE · VISUALIZATION <em className="ownership-tag is-chain">Chain-controlled</em></span>
@@ -1768,7 +2049,9 @@ export default function Home() {
           <input type="checkbox" checked={priceEnabled} aria-controls="price-scenario-controls"
             onChange={(event) => {
               setPriceEnabled(event.target.checked);
-              if (event.target.checked && !validTargetPrice) setTargetPriceInput(String(referenceSubnet.spotPrice));
+              if (event.target.checked && !validTargetPrice) {
+                setTargetPriceInput(String(referenceSubnet.spotPrice > 0 ? referenceSubnet.spotPrice : 0.01));
+              }
             }} />
           Model target alpha price
           <em className="ownership-tag is-indirect">Owner-influenced</em>
@@ -1980,8 +2263,10 @@ export default function Home() {
             <h2>Net chain-buy pressure</h2>
             <p>Gross chain-buy TAO − 100% miner-emission liquidation · τ / day</p>
           </div>
-          <div className={`cap-badge ${netBuyTaoPerBlock > 0 ? "is-buying" : netBuyTaoPerBlock < 0 ? "is-selling" : ""}`}>
-            {netBuyTaoPerBlock > 0 ? "NET BUY PRESSURE" : netBuyTaoPerBlock < 0 ? "NET SELL PRESSURE" : "BALANCED"}
+          <div className={`cap-badge ${emissionsCurrentlyOff ? "" : netBuyTaoPerBlock > 0 ? "is-buying" : netBuyTaoPerBlock < 0 ? "is-selling" : ""}`}>
+            {emissionsCurrentlyOff
+              ? "EMISSIONS DISABLED"
+              : netBuyTaoPerBlock > 0 ? "NET BUY PRESSURE" : netBuyTaoPerBlock < 0 ? "NET SELL PRESSURE" : "BALANCED"}
           </div>
         </div>
         <div className="workspace-grid">
@@ -2011,14 +2296,17 @@ export default function Home() {
             <Slider
               label="TAO emission"
               value={sharePercent}
-              display={`${sharePercent.toFixed(3)}%`}
+              display={emissionsCurrentlyOff ? "0.000% (off)" : `${sharePercent.toFixed(3)}%`}
               min={0}
               max={maxSharePercent}
               step={Math.max(0.001, maxSharePercent / 500)}
               onChange={setSharePercent}
               describedBy="linked-note-pressure"
+              disabled={emissionsCurrentlyOff}
             />
-            <p className="linked-note" id="linked-note-pressure"><i /> Synced with section 03. Moving TAO emission solves for the miner-burn value that produces it.</p>
+            <p className="linked-note" id="linked-note-pressure"><i /> {emissionsCurrentlyOff
+              ? "TAO emissions are currently disabled on this subnet (0% share). Toggle Preview if emissions were enabled above to explore live routing."
+              : "Synced with section 03. Moving TAO emission solves for the miner-burn value that produces it."}</p>
             <div className="alpha-result chain-buy-result">
               <span>NET CHAIN-BUY PRESSURE / DAY</span>
               <div className={`chain-buy-result-values ${netBuyTaoPerDay >= 0 ? "positive" : "negative"}`}>
@@ -2074,7 +2362,9 @@ export default function Home() {
             <h2>Alpha injection after cap</h2>
             <p>min(TAO allocation ÷ spot price, root proportion × alpha emission) · α / day</p>
           </div>
-          <div className={`cap-badge ${capped ? "is-capped" : ""}`}>{capped ? "CAP BINDING" : "BELOW CAP"}</div>
+          <div className={`cap-badge ${emissionsCurrentlyOff ? "" : capped ? "is-capped" : ""}`}>
+            {emissionsCurrentlyOff ? "EMISSIONS DISABLED" : capped ? "CAP BINDING" : "BELOW CAP"}
+          </div>
         </div>
         <div className="workspace-grid">
           <IsometricSurface
@@ -2150,14 +2440,17 @@ export default function Home() {
             <Slider
               label="TAO emission"
               value={sharePercent}
-              display={`${sharePercent.toFixed(3)}%`}
+              display={emissionsCurrentlyOff ? "0.000% (off)" : `${sharePercent.toFixed(3)}%`}
               min={0}
               max={maxSharePercent}
               step={Math.max(0.001, maxSharePercent / 500)}
               onChange={setSharePercent}
               describedBy="linked-note"
+              disabled={emissionsCurrentlyOff}
             />
-            <p className="linked-note" id="linked-note"><i /> Bidirectionally linked. Moving TAO emission solves for the miner-burn value that produces it.</p>
+            <p className="linked-note" id="linked-note"><i /> {emissionsCurrentlyOff
+              ? "TAO emissions are currently disabled on this subnet (0% share). Toggle Preview if emissions were enabled above to solve burn-to-share."
+              : "Bidirectionally linked. Moving TAO emission solves for the miner-burn value that produces it."}</p>
             <div className="scenario-result">
               <span>GROSS GAP · ACCOUNTING VIEW</span>
               <b className={grossAllocationGapUsd >= 0 ? "positive" : "negative"}>{compactUsd(grossAllocationGapUsd)}</b>

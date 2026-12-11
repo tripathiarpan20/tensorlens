@@ -605,6 +605,31 @@ export const DEFAULT_MATURE_ROOT_PROPORTION = 0.133;
 export const DEFAULT_TAO_WEIGHT = 0.18;
 export const MAX_ALPHA_SUPPLY = 21_000_000;
 
+export type SubnetEmissionStatus = "enabled" | "emissions-disabled" | "startup" | "inactive";
+
+export function getSubnetEmissionStatus(subnet: Pick<
+  SubnetPoint,
+  "emissionEnabled" | "emissionEligible" | "startupMode" | "subnetIsActive" | "registrationAllowed"
+>): SubnetEmissionStatus {
+  if (subnet.emissionEnabled && subnet.emissionEligible !== false) return "enabled";
+  if (subnet.startupMode === true) return "startup";
+  if (
+    subnet.emissionEligible === false
+    || subnet.subnetIsActive === false
+    || subnet.registrationAllowed === false
+  ) {
+    return "inactive";
+  }
+  return "emissions-disabled";
+}
+
+export function isSubnetEmissionsDisabled(subnet: Pick<
+  SubnetPoint,
+  "emissionEnabled" | "emissionEligible" | "startupMode" | "subnetIsActive" | "registrationAllowed"
+>) {
+  return getSubnetEmissionStatus(subnet) !== "enabled";
+}
+
 export type MaturityRegime = "active" | "max-cap" | "alpha-out-only";
 
 export type RootPropProjectionPoint = {
@@ -701,6 +726,225 @@ export function rootProportionForAlpha(totalAlpha: number, rootStakeWeight: numb
   return safeX / (safeX + safeAlpha);
 }
 
+export function nextAlphaHalvingThreshold(totalAlpha: number) {
+  let threshold = 10_500_000;
+  while (totalAlpha >= threshold && threshold < MAX_ALPHA_SUPPLY - 1) {
+    threshold = MAX_ALPHA_SUPPLY - (MAX_ALPHA_SUPPLY - threshold) / 2;
+  }
+  return threshold;
+}
+
+export function estimateDaysToTargetAlpha(
+  currentAlpha: number,
+  targetAlpha: number,
+  options: {
+    mode: "disabled" | "max-injection";
+    rootStakeWeight: number;
+    recycleShare?: number;
+    blocksPerDay?: number;
+    maxDays?: number;
+  },
+): number | null {
+  const startAlpha = Math.max(0, Number.isFinite(currentAlpha) ? currentAlpha : 0);
+  if (!Number.isFinite(targetAlpha) || targetAlpha >= MAX_ALPHA_SUPPLY) return null;
+  if (targetAlpha <= startAlpha) return 0;
+
+  const blocksPerDay = options.blocksPerDay ?? 7200;
+  const recycle = clamp(options.recycleShare ?? 0, 0, 0.99);
+  const maxDays = options.maxDays ?? 5475;
+  const safeX = Math.max(1, Number.isFinite(options.rootStakeWeight) ? options.rootStakeWeight : DEFAULT_ROOT_STAKE_WEIGHT);
+
+  if (options.mode === "disabled") {
+    const retention = 1 - recycle;
+    if (retention <= 0) return null;
+    let alpha = startAlpha;
+    let totalBlocks = 0;
+    while (alpha < targetAlpha) {
+      const rate = alphaEmissionRate(alpha);
+      const bandEnd = Math.min(targetAlpha, nextAlphaHalvingThreshold(alpha));
+      const perBlock = rate * retention;
+      if (perBlock <= 0) return null;
+      const stepBlocks = (bandEnd - alpha) / perBlock;
+      totalBlocks += stepBlocks;
+      alpha = bandEnd;
+      if (totalBlocks / blocksPerDay > maxDays) return null;
+    }
+    return totalBlocks / blocksPerDay;
+  }
+
+  // Max-injection mode: alpha_in = root_prop(A) * alpha_rate(A), alpha_out = (1 - recycle) * alpha_rate(A).
+  let alpha = startAlpha;
+  for (let day = 0; day < maxDays; day++) {
+    const rateStart = alphaEmissionRate(alpha);
+    const rpStart = safeX / (safeX + alpha);
+    const dailyRateStart = rateStart * (1 - recycle + rpStart) * blocksPerDay;
+    const midAlpha = alpha + dailyRateStart * 0.5;
+    const rateMid = alphaEmissionRate(midAlpha);
+    const rpMid = safeX / (safeX + midAlpha);
+    const dailyDelta = rateMid * (1 - recycle + rpMid) * blocksPerDay;
+    if (dailyDelta <= 0) return null;
+    if (alpha + dailyDelta >= targetAlpha) {
+      return day + (targetAlpha - alpha) / dailyDelta;
+    }
+    alpha += dailyDelta;
+  }
+  return null;
+}
+
+export type SubnetMaturityMilestone = {
+  rootProportion: number;
+  targetAlpha: number;
+  remainingAlpha: number;
+  reached: boolean;
+  daysDisabled: number | null;
+  daysMaxInjection: number | null;
+};
+
+export function estimateSubnetMaturityPeriod(
+  subnet: ModeledSubnetPoint,
+  rootStakeWeight: number,
+  options?: {
+    matureRootProportion?: number;
+    currentBlock?: number;
+    blocksPerDay?: number;
+    recycleShare?: number;
+  },
+) {
+  const blocksPerDay = options?.blocksPerDay ?? 7200;
+  const safeX = Math.max(1, Number.isFinite(rootStakeWeight) ? rootStakeWeight : DEFAULT_ROOT_STAKE_WEIGHT);
+  const matureRootProportion = clamp(
+    options?.matureRootProportion ?? DEFAULT_MATURE_ROOT_PROPORTION,
+    0.02,
+    0.95,
+  );
+  const status = getSubnetEmissionStatus(subnet);
+  const statusLabel = status === "enabled"
+    ? "Emissions enabled"
+    : status === "startup"
+      ? "Startup mode · Emissions off"
+      : status === "inactive"
+        ? "Inactive · Emissions off"
+        : "Emissions disabled";
+  const currentAlpha = Math.max(0, subnet.totalAlpha);
+  const currentRootProportion = subnet.rootProportion > 0
+    ? clamp(subnet.rootProportion, 0, 1)
+    : safeX / (safeX + currentAlpha);
+  const recycleShare = clamp(options?.recycleShare ?? subnet.recycleShare ?? 0, 0, 0.33);
+  const matureTargetAlpha = alphaForRootProportion(matureRootProportion, safeX);
+  const remainingAlpha = Math.max(0, matureTargetAlpha - currentAlpha);
+  const maturityProgress = matureTargetAlpha > 0 ? clamp(currentAlpha / matureTargetAlpha, 0, 1) : 1;
+  const isMature = currentRootProportion <= matureRootProportion + 0.015;
+
+  const daysToMatureDisabled = estimateDaysToTargetAlpha(currentAlpha, matureTargetAlpha, {
+    mode: "disabled",
+    rootStakeWeight: safeX,
+    recycleShare,
+    blocksPerDay,
+  });
+  const daysToMatureMaxInjection = estimateDaysToTargetAlpha(currentAlpha, matureTargetAlpha, {
+    mode: "max-injection",
+    rootStakeWeight: safeX,
+    recycleShare,
+    blocksPerDay,
+  });
+
+  const milestoneTargets = [0.5, 0.25, 0.15, matureRootProportion]
+    .filter((value, index, list) => list.findIndex((other) => Math.abs(other - value) < 0.005) === index)
+    .sort((a, b) => b - a);
+  const milestones: SubnetMaturityMilestone[] = milestoneTargets.map((targetRp) => {
+    const targetAlpha = alphaForRootProportion(targetRp, safeX);
+    const rem = Math.max(0, targetAlpha - currentAlpha);
+    const reached = currentRootProportion <= targetRp + 1e-4 || rem <= 0;
+    return {
+      rootProportion: targetRp,
+      targetAlpha,
+      remainingAlpha: rem,
+      reached,
+      daysDisabled: reached ? 0 : estimateDaysToTargetAlpha(currentAlpha, targetAlpha, {
+        mode: "disabled",
+        rootStakeWeight: safeX,
+        recycleShare,
+        blocksPerDay,
+      }),
+      daysMaxInjection: reached ? 0 : estimateDaysToTargetAlpha(currentAlpha, targetAlpha, {
+        mode: "max-injection",
+        rootStakeWeight: safeX,
+        recycleShare,
+        blocksPerDay,
+      }),
+    };
+  });
+
+  const currentBlock = options?.currentBlock;
+  const registrationBlockNumber = typeof subnet.registrationBlockNumber === "number"
+    ? subnet.registrationBlockNumber
+    : null;
+  const ageBlocks = registrationBlockNumber !== null && typeof currentBlock === "number" && currentBlock >= registrationBlockNumber
+    ? currentBlock - registrationBlockNumber
+    : null;
+  const ageDays = ageBlocks !== null ? ageBlocks / blocksPerDay : null;
+  const immunityBlocksRemaining = typeof subnet.immunityBlocksRemaining === "number"
+    ? Math.max(0, subnet.immunityBlocksRemaining)
+    : null;
+  const immunityDaysRemaining = immunityBlocksRemaining !== null
+    ? immunityBlocksRemaining / blocksPerDay
+    : null;
+  const isImmune = typeof subnet.isImmune === "boolean"
+    ? subnet.isImmune
+    : immunityBlocksRemaining !== null
+      ? immunityBlocksRemaining > 0
+      : null;
+
+  return {
+    status,
+    statusLabel,
+    currentRootProportion,
+    currentAlpha,
+    matureRootProportion,
+    matureTargetAlpha,
+    remainingAlpha,
+    maturityProgress,
+    isMature,
+    daysToMatureDisabled,
+    daysToMatureMaxInjection,
+    milestones,
+    registrationBlockNumber,
+    ageBlocks,
+    ageDays,
+    isImmune,
+    immunityBlocksRemaining,
+    immunityDaysRemaining,
+  };
+}
+
+export function buildSimulationNetwork(
+  modelSubnets: ModeledSubnetPoint[],
+  selectedSubnet: ModeledSubnetPoint,
+  simulateEnabled: boolean,
+) {
+  const isDisabled = isSubnetEmissionsDisabled(selectedSubnet);
+  if (!simulateEnabled || !isDisabled) {
+    return {
+      subnets: modelSubnets,
+      usedSpotAsEmaProxy: false,
+    };
+  }
+  const usedSpotAsEmaProxy = selectedSubnet.emaPrice <= 0 && selectedSubnet.spotPrice > 0;
+  const simulatedSubnet: ModeledSubnetPoint = {
+    ...selectedSubnet,
+    emissionEnabled: true,
+    emissionEligible: true,
+    emaPrice: usedSpotAsEmaProxy ? selectedSubnet.spotPrice : selectedSubnet.emaPrice,
+  };
+  const existsInModel = modelSubnets.some((subnet) => subnet.netuid === selectedSubnet.netuid);
+  return {
+    subnets: existsInModel
+      ? modelSubnets.map((subnet) => subnet.netuid === selectedSubnet.netuid ? simulatedSubnet : subnet)
+      : [...modelSubnets, simulatedSubnet],
+    usedSpotAsEmaProxy,
+  };
+}
+
 function evaluateMaturityState(
   alpha: number,
   effectiveX: number,
@@ -723,7 +967,7 @@ function evaluateMaturityState(
       ? rp * rate
       : routing.alphaIn;
   const minerLiq = calculateMinerLiquidation(rate, minerShare, minerBurn, spotPrice);
-  const lpTaoPerDay = regime === "alpha-out-only" && taoPerBlock <= 0 ? 0 : routing.liquidityTao * blocksPerDay;
+  const lpTaoPerDay = taoPerBlock <= 0 ? 0 : routing.liquidityTao * blocksPerDay;
   const chainBuyTaoPerDay = routing.chainBuyTao * blocksPerDay;
   const netBuyTaoPerDay = (routing.chainBuyTao - minerLiq.minerTao) * blocksPerDay;
 
