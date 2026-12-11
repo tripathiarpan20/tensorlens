@@ -625,6 +625,19 @@ export function deriveRankGateBar(
   return positiveShares[Math.min(rank, positiveShares.length) - 1] ?? 0;
 }
 
+export function deriveAlphaPriceRanks(
+  subnets: Pick<SubnetPoint, "netuid" | "spotPrice">[],
+) {
+  const ranked = subnets
+    .filter((subnet) => Number.isFinite(subnet.spotPrice) && subnet.spotPrice > 0)
+    .sort((a, b) => b.spotPrice - a.spotPrice || a.netuid - b.netuid);
+  const ranks = new Map<number, number>();
+  ranked.forEach((subnet, index) => {
+    ranks.set(subnet.netuid, index + 1);
+  });
+  return ranks;
+}
+
 export const DEFAULT_ROOT_STAKE_WEIGHT = 1_013_100;
 export const DEFAULT_MATURE_ROOT_PROPORTION = 0.133;
 export const DEFAULT_TAO_WEIGHT = 0.18;
