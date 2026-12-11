@@ -11,6 +11,7 @@ import {
   calculateGrossAllocationGapUsd,
   calculateMinerLiquidation,
   calculateRootBaselineShare,
+  calculateSubnetGatePassThrough,
   calculateTaoShare,
   DEFAULT_EMISSION_WEIGHTS,
   deriveMatureRootProportion,
@@ -508,6 +509,20 @@ test("root prop maturity projection models decay, buyback crossover, regime orde
   assert.ok(maxCap.targetEtaDays !== null && active.targetEtaDays !== null && alphaOut.targetEtaDays !== null);
   assert.ok(maxCap.targetEtaDays <= active.targetEtaDays);
   assert.ok(active.targetEtaDays < alphaOut.targetEtaDays);
+
+  // In alpha-out-only (0% TAO emission / 100% burn), actual LP & chain-buy TAO are 0 while future LP ceiling still decays.
+  assert.equal(alphaOut.currentLpTaoPerDay, 0);
+  assert.equal(alphaOut.currentChainBuyTaoPerDay, 0);
+  assert.equal(alphaOut.targetChainBuyTaoPerDay, 0);
+  assert.equal(alphaOut.buybackCrossoverRootProp, null);
+  assert.ok(alphaOut.series[0].lpCeilingTaoPerDay > alphaOut.series.at(-1).lpCeilingTaoPerDay);
+
+  // Gate pass-through cleanly separates subnets above vs below the rank-48 theta gate.
+  const gateBar = deriveRankGateBar(SUBNETS, 48);
+  const sn51Gate = calculateSubnetGatePassThrough(SUBNETS, gateBar, 3, 51, 0);
+  const sn16Gate = calculateSubnetGatePassThrough(SUBNETS, gateBar, 3, 16, 0);
+  assert.ok(sn51Gate.gatePassThrough > 0.99);
+  assert.ok(sn16Gate.gatePassThrough < 0.1);
 
   // Monotonic decay of root_prop and growth of totalAlpha across the projected curve.
   for (let i = 1; i < active.series.length; i++) {

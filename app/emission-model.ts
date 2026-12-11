@@ -582,6 +582,31 @@ export function solveBurnForShare(
   return (low + high) / 2;
 }
 
+export function calculateSubnetGatePassThrough(
+  subnets: SubnetPoint[],
+  gateBar: number,
+  gateExponent: number,
+  selectedNetuid: number,
+  selectedBurn: number,
+) {
+  const emaTotal = subnets.reduce((sum, subnet) => sum + subnet.emaPrice, 0);
+  if (emaTotal <= 0) return { burnAdjustedShare: 0, gatePassThrough: 0 };
+  const adjusted = subnets.map((subnet) => {
+    const burn = subnet.netuid === selectedNetuid ? selectedBurn : subnet.minerBurned;
+    return {
+      netuid: subnet.netuid,
+      weight: (subnet.emaPrice / emaTotal) * (1 - Math.min(1, Math.max(0, burn))),
+    };
+  });
+  const adjustedTotal = adjusted.reduce((sum, item) => sum + item.weight, 0);
+  const target = adjusted.find((item) => item.netuid === selectedNetuid);
+  const burnAdjustedShare = target && adjustedTotal > 0 ? target.weight / adjustedTotal : 0;
+  const gatePassThrough = burnAdjustedShare > 0 && gateBar > 0
+    ? 1 / (1 + Math.pow(gateBar / burnAdjustedShare, gateExponent))
+    : burnAdjustedShare > 0 ? 1 : 0;
+  return { burnAdjustedShare, gatePassThrough };
+}
+
 export function deriveRankGateBar(
   subnets: Pick<SubnetPoint, "emaPrice" | "minerBurned">[],
   rank: number,
@@ -638,6 +663,7 @@ export type RootPropProjectionPoint = {
   rootProportion: number;
   alphaOutPerDay: number;
   alphaInPerDay: number;
+  lpCeilingTaoPerDay: number;
   lpTaoPerDay: number;
   chainBuyTaoPerDay: number;
   netBuyTaoPerDay: number;
@@ -960,15 +986,22 @@ function evaluateMaturityState(
   const rate = clampedAlpha >= MAX_ALPHA_SUPPLY ? 0 : alphaEmissionRate(clampedAlpha);
   const rp = effectiveX / (effectiveX + clampedAlpha);
   const alphaOutPerBlock = rate * (1 - recycle);
-  const routing = calculateEmissionRouting(taoPerBlock, spotPrice, rp, rate);
+  const lpCeilingTaoPerBlock = rp * rate * Math.max(0, spotPrice);
+  const effectiveTaoPerBlock = regime === "alpha-out-only"
+    ? 0
+    : regime === "max-cap"
+      ? Math.max(taoPerBlock, lpCeilingTaoPerBlock)
+      : taoPerBlock;
+  const routing = calculateEmissionRouting(effectiveTaoPerBlock, spotPrice, rp, rate);
   const alphaInPerBlock = regime === "alpha-out-only"
     ? 0
     : regime === "max-cap"
       ? rp * rate
       : routing.alphaIn;
   const minerLiq = calculateMinerLiquidation(rate, minerShare, minerBurn, spotPrice);
-  const lpTaoPerDay = taoPerBlock <= 0 ? 0 : routing.liquidityTao * blocksPerDay;
-  const chainBuyTaoPerDay = routing.chainBuyTao * blocksPerDay;
+  const lpCeilingTaoPerDay = lpCeilingTaoPerBlock * blocksPerDay;
+  const lpTaoPerDay = effectiveTaoPerBlock <= 0 ? 0 : routing.liquidityTao * blocksPerDay;
+  const chainBuyTaoPerDay = effectiveTaoPerBlock <= 0 ? 0 : routing.chainBuyTao * blocksPerDay;
   const netBuyTaoPerDay = (routing.chainBuyTao - minerLiq.minerTao) * blocksPerDay;
 
   return {
@@ -977,6 +1010,7 @@ function evaluateMaturityState(
     alphaOutPerBlock,
     alphaInPerBlock,
     totalDeltaPerDay: (alphaOutPerBlock + alphaInPerBlock) * blocksPerDay,
+    lpCeilingTaoPerDay,
     lpTaoPerDay,
     chainBuyTaoPerDay,
     netBuyTaoPerDay,
@@ -1047,6 +1081,7 @@ function simulateMaturityTrajectory(params: {
       rootProportion: state.rp,
       alphaOutPerDay: state.alphaOutPerBlock * blocksPerDay,
       alphaInPerDay: state.alphaInPerBlock * blocksPerDay,
+      lpCeilingTaoPerDay: state.lpCeilingTaoPerDay,
       lpTaoPerDay: state.lpTaoPerDay,
       chainBuyTaoPerDay: state.chainBuyTaoPerDay,
       netBuyTaoPerDay: state.netBuyTaoPerDay,
@@ -1227,7 +1262,10 @@ export function projectRootPropMaturity(params: {
     : null;
 
   const currentAlphaRate = alphaEmissionRate(currentAlpha);
-  const buybackCrossoverRootProp = safeTaoPerBlock > 0 && safeSpotPrice > 0 && currentAlphaRate > 0
+  const buybackCrossoverRootProp = regime !== "alpha-out-only"
+    && safeTaoPerBlock > 0
+    && safeSpotPrice > 0
+    && currentAlphaRate > 0
     ? clamp(safeTaoPerBlock / (safeSpotPrice * currentAlphaRate), 0, 1)
     : null;
 

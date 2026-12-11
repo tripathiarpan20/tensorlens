@@ -25,6 +25,7 @@ import {
   calculateEmissionSplitBreakdown,
   calculateGrossAllocationGapUsd,
   calculateMinerLiquidation,
+  calculateSubnetGatePassThrough,
   calculateTaoShare,
   DEFAULT_TAO_WEIGHT,
   deriveMatureRootProportion,
@@ -184,6 +185,7 @@ type MaturityChartMode = "root-prop" | "routing";
 
 function MaturityTrajectoryCanvas({
   projection,
+  regime,
   chartMode,
   horizonDays,
   minerLiquidationTaoPerDay,
@@ -191,6 +193,7 @@ function MaturityTrajectoryCanvas({
   onScrubIndex,
 }: {
   projection: RootPropMaturityProjection;
+  regime: MaturityRegime;
   chartMode: MaturityChartMode;
   horizonDays: number;
   minerLiquidationTaoPerDay: number;
@@ -237,7 +240,7 @@ function MaturityTrajectoryCanvas({
       ? Math.max(
         1,
         minerLiquidationTaoPerDay * 1.15,
-        ...series.map((p) => Math.max(p.lpTaoPerDay, p.chainBuyTaoPerDay) * 1.12),
+        ...series.map((p) => Math.max(p.lpCeilingTaoPerDay, p.lpTaoPerDay, p.chainBuyTaoPerDay) * 1.12),
       )
       : 1;
     const yForValue = (value: number) => {
@@ -419,8 +422,6 @@ function MaturityTrajectoryCanvas({
       }
     } else {
       // Routing view: LP TAO/day vs Chain-Buy TAO/day + Miner Liquidation reference
-      const lpPts = series.map((p) => ({ x: xForDay(p.day), y: yForValue(p.lpTaoPerDay) }));
-      const buyPts = series.map((p) => ({ x: xForDay(p.day), y: yForValue(p.chainBuyTaoPerDay) }));
       const minerY = yForValue(minerLiquidationTaoPerDay);
       ctx.save();
       ctx.setLineDash([5, 4]);
@@ -436,8 +437,23 @@ function MaturityTrajectoryCanvas({
       ctx.textBaseline = "bottom";
       ctx.fillText(`MINER SELL ${compactTao(minerLiquidationTaoPerDay)}/D`, pad.left + plotW - 6, minerY - 4);
 
-      drawSeries(lpPts, "#d9ff43", 2.2, false, true);
-      drawSeries(buyPts, "#ff9f43", 2.5, false, true);
+      if (regime === "alpha-out-only") {
+        // In alpha-out-only (0% TAO emission / 100% burn or disabled), actual LP & chain-buy TAO are 0;
+        // plot the decaying LP ceiling dashed so owners see the future cap if/when TAO emissions resume.
+        const ceilingPts = series.map((p) => ({ x: xForDay(p.day), y: yForValue(p.lpCeilingTaoPerDay) }));
+        drawSeries(ceilingPts, "#d9ff43", 2, true, false);
+        const zeroY = yForValue(0);
+        drawSeries([{ x: pad.left, y: zeroY }, { x: pad.left + plotW, y: zeroY }], "#ff9f43", 2, false, false);
+        ctx.fillStyle = "#d9ff43";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.fillText("0% TAO INFLOW IN α_OUT-ONLY · DASHED = FUTURE LP CEILING", pad.left + 8, pad.top + 8);
+      } else {
+        const lpPts = series.map((p) => ({ x: xForDay(p.day), y: yForValue(p.lpTaoPerDay) }));
+        const buyPts = series.map((p) => ({ x: xForDay(p.day), y: yForValue(p.chainBuyTaoPerDay) }));
+        drawSeries(lpPts, "#d9ff43", 2.2, false, true);
+        drawSeries(buyPts, "#ff9f43", 2.5, false, true);
+      }
     }
 
     // Active scrub crosshair
@@ -457,18 +473,20 @@ function MaturityTrajectoryCanvas({
 
       const sy = chartMode === "root-prop"
         ? yForValue(point.rootProportion)
-        : yForValue(point.chainBuyTaoPerDay);
+        : regime === "alpha-out-only"
+          ? yForValue(point.lpCeilingTaoPerDay)
+          : yForValue(point.chainBuyTaoPerDay);
       ctx.beginPath();
       ctx.arc(sx, sy, 6, 0, Math.PI * 2);
       ctx.fillStyle = "#ffffff";
       ctx.fill();
       ctx.beginPath();
       ctx.arc(sx, sy, 11, 0, Math.PI * 2);
-      ctx.strokeStyle = chartMode === "root-prop" ? "#ff3f91" : "#ff9f43";
+      ctx.strokeStyle = chartMode === "root-prop" ? "#ff3f91" : regime === "alpha-out-only" ? "#d9ff43" : "#ff9f43";
       ctx.lineWidth = 1.2;
       ctx.stroke();
     }
-  }, [chartMode, horizonDays, minerLiquidationTaoPerDay, projection, scrubIndex, sizeTick]);
+  }, [chartMode, horizonDays, minerLiquidationTaoPerDay, projection, regime, scrubIndex, sizeTick]);
 
   const handlePointer = (clientX: number, target: HTMLCanvasElement) => {
     const rect = target.getBoundingClientRect();
@@ -530,6 +548,12 @@ function MaturityTrajectoryCanvas({
             <span className="legend-swatch is-dashed" /> α_out only
             <span className="legend-swatch is-acid" /> Target
             <span className="legend-swatch is-orange" /> Buybacks on
+          </>
+        ) : regime === "alpha-out-only" ? (
+          <>
+            <span className="legend-swatch is-acid-dashed" /> Future LP ceiling (if TAO resumes)
+            <span className="legend-swatch is-orange" /> Actual TAO routing (0 τ/d)
+            <span className="legend-swatch is-pink" /> Miner sell / day
           </>
         ) : (
           <>
@@ -1313,6 +1337,19 @@ export default function Home() {
         }),
     [activeTab, allSubnets, gateBar, gateExponent, modelSubnets, networkMatureRootProp, networkRootStakeWeight],
   );
+  const gatePassInfo = calculateSubnetGatePassThrough(
+    scenarioSubnets,
+    gateBar,
+    gateExponent,
+    selectedSubnet.netuid,
+    burn,
+  );
+  const targetLpCeilingAtMaturity = maturityProjection
+    ? alphaEmissionRate(Math.max(selectedSubnet.totalAlpha, maturityProjection.targetAlpha))
+      * maturityProjection.targetRootProportion
+      * selectedSubnet.spotPrice
+      * BLOCKS_PER_DAY
+    : 0;
   const scrubbedPoint = maturityProjection && maturityScrubIndex !== null
     ? maturityProjection.series[Math.min(maturityProjection.series.length - 1, Math.max(0, maturityScrubIndex))] ?? null
     : null;
@@ -1737,28 +1774,38 @@ export default function Home() {
             </article>
             <article>
               <span>BUYBACK CROSSOVER</span>
-              <b className={maturityProjection.buybackCrossoverDays === 0 ? "is-pos" : ""}>
-                {emissionsCurrentlyOff
-                  ? "Emissions off"
-                  : maturityProjection.buybackCrossoverDays === 0
-                    ? "Active now"
-                    : maturityProjection.buybackCrossoverDays !== null
-                      ? formatMaturityEta(maturityProjection.buybackCrossoverDays)
-                      : "No TAO cap cross"}
+              <b className={maturityRegime !== "alpha-out-only" && maturityProjection.buybackCrossoverDays === 0 ? "is-pos" : ""}>
+                {maturityRegime === "alpha-out-only"
+                  ? "0% TAO (α_out only)"
+                  : emissionsCurrentlyOff
+                    ? "Emissions off"
+                    : maturityProjection.buybackCrossoverDays === 0
+                      ? "Active now"
+                      : maturityProjection.buybackCrossoverDays !== null
+                        ? formatMaturityEta(maturityProjection.buybackCrossoverDays)
+                        : "No TAO cap cross"}
               </b>
               <small>
-                {emissionsCurrentlyOff
-                  ? "Enable preview above to model live TAO cap crossover"
-                  : maturityProjection.buybackCrossoverRootProp !== null
-                    ? `Cap binds below ${(maturityProjection.buybackCrossoverRootProp * 100).toFixed(1)}% root_prop`
-                    : "Requires positive TAO emission and spot price"}
+                {maturityRegime === "alpha-out-only"
+                  ? "0 τ/d TAO inflow while at 100% burn / disabled"
+                  : emissionsCurrentlyOff
+                    ? "Enable preview above to model live TAO cap crossover"
+                    : maturityProjection.buybackCrossoverRootProp !== null
+                      ? `Cap binds below ${(maturityProjection.buybackCrossoverRootProp * 100).toFixed(1)}% root_prop`
+                      : "Requires positive TAO emission and spot price"}
               </small>
             </article>
             <article>
               <span>AT {maturityTargetPct.toFixed(1)}% MATURITY</span>
-              <b>{compactTao(maturityProjection.targetChainBuyTaoPerDay)}/d</b>
+              <b>
+                {maturityRegime === "alpha-out-only"
+                  ? "0 τ/d"
+                  : `${compactTao(maturityProjection.targetChainBuyTaoPerDay)}/d`}
+              </b>
               <small>
-                LP drops to {compactTao(maturityProjection.targetLpTaoPerDay)}/d · buyback gain {compactSignedTao(maturityProjection.chainBuyGainAtTarget)}/d
+                {maturityRegime === "alpha-out-only"
+                  ? `No TAO inflow in α_out-only · future LP ceiling drops to ${compactTao(targetLpCeilingAtMaturity)}/d if TAO resumes`
+                  : `LP drops to ${compactTao(maturityProjection.targetLpTaoPerDay)}/d · buyback gain ${compactSignedTao(maturityProjection.chainBuyGainAtTarget)}/d`}
               </small>
             </article>
           </div>
@@ -1793,6 +1840,7 @@ export default function Home() {
             <div className="workspace-grid">
               <MaturityTrajectoryCanvas
                 projection={maturityProjection}
+                regime={maturityRegime}
                 chartMode={maturityChartMode}
                 horizonDays={maturityHorizonDays}
                 minerLiquidationTaoPerDay={minerLiquidationTaoPerDay}
@@ -1832,7 +1880,7 @@ export default function Home() {
                 </div>
 
                 <div className="maturity-control-group">
-                  <span className="maturity-control-label">ISSUANCE REGIME</span>
+                  <span className="maturity-control-label">ISSUANCE REGIME · HOW FAST α_ISSUANCE GROWS</span>
                   <div className="maturity-seg-group" role="group" aria-label="Alpha issuance regime">
                     <button
                       type="button"
@@ -1848,7 +1896,7 @@ export default function Home() {
                       aria-pressed={maturityRegime === "max-cap"}
                       onClick={() => setMaturityRegime("max-cap")}
                     >
-                      Max cap
+                      Max cap (fastest)
                     </button>
                     <button
                       type="button"
@@ -1856,9 +1904,16 @@ export default function Home() {
                       aria-pressed={maturityRegime === "alpha-out-only"}
                       onClick={() => setMaturityRegime("alpha-out-only")}
                     >
-                      α_out only
+                      α_out only (0% TAO)
                     </button>
                   </div>
+                  <p className="maturity-regime-note" role="status">
+                    {maturityRegime === "active"
+                      ? `Live routing (α_out + live α_in): uses SN${selectedSubnet.netuid}'s current ${sharePercent.toFixed(2)}% TAO share & spot price (${alphaBeforeCap.toFixed(3)} α/blk target vs ${alphaCap.toFixed(3)} α/blk cap${capped ? " — cap binding, already at max speed" : " — below cap"}).`
+                      : maturityRegime === "max-cap"
+                        ? "Max cap (protocol speed limit): assumes TAO inflow saturates the LP cap every block (α_in = root_prop × α_rate, up to ~2 α/blk early). No owner action can mature root_prop faster than this."
+                        : "α_out only (0% TAO emission): zero pool injection (α_in = 0). Corresponds to an owner setting MinerBurned → 100% (driving TAO emissions to 0%), sitting far below the θ gate, or having emissions disabled — only α_out (1 α/blk × (1 − recycle)) grows alpha_issuance."}
+                  </p>
                 </div>
 
                 <label className="range-label maturity-compact-slider">
@@ -1875,6 +1930,7 @@ export default function Home() {
                   <span className="range-min">0% (fastest decay)</span>
                   <span className="range-max">33% cap</span>
                 </label>
+                <p className="maturity-field-hint">Recycled α is removed from alpha_issuance (slows maturity); burned α stays counted in alpha_issuance.</p>
 
                 <label className="range-label maturity-compact-slider">
                   <span>Root stake shift (x)</span>
@@ -1890,6 +1946,7 @@ export default function Home() {
                   <span className="range-min">−50% root</span>
                   <span className="range-max">+100% root</span>
                 </label>
+                <p className="maturity-field-hint">Global chain factor x = root_tao × {DEFAULT_TAO_WEIGHT} (network-wide, not owner-controlled).</p>
 
                 <div className="maturity-control-group">
                   <span className="maturity-control-label">HORIZON</span>
@@ -1922,7 +1979,9 @@ export default function Home() {
                     <>
                       <b>{(scrubbedPoint.rootProportion * 100).toFixed(2)}%</b>
                       <small>
-                        {(scrubbedPoint.totalAlpha / 1_000_000).toFixed(2)}M α · LP {compactTao(scrubbedPoint.lpTaoPerDay)}/d · Buy {compactTao(scrubbedPoint.chainBuyTaoPerDay)}/d · Root vali {(scrubbedPoint.rootValidatorShare * 100).toFixed(2)}%
+                        {maturityRegime === "alpha-out-only"
+                          ? `${(scrubbedPoint.totalAlpha / 1_000_000).toFixed(2)}M α · 0 τ/d TAO inflow · future LP ceiling ${compactTao(scrubbedPoint.lpCeilingTaoPerDay)}/d · Root vali ${(scrubbedPoint.rootValidatorShare * 100).toFixed(2)}%`
+                          : `${(scrubbedPoint.totalAlpha / 1_000_000).toFixed(2)}M α · LP ${compactTao(scrubbedPoint.lpTaoPerDay)}/d · Buy ${compactTao(scrubbedPoint.chainBuyTaoPerDay)}/d · Root vali ${(scrubbedPoint.rootValidatorShare * 100).toFixed(2)}%`}
                       </small>
                     </>
                   ) : (
@@ -1939,6 +1998,60 @@ export default function Home() {
                   Reset maturity assumptions ↗
                 </button>
               </aside>
+            </div>
+          </section>
+
+          <section className="maturity-playbook-card" aria-label="Operator levers and alpha buyback impact on maturity">
+            <div className="maturity-table-head">
+              <div>
+                <span>OPERATOR PLAYBOOK · CAN OWNER ALPHA BUYBACKS SPEED UP MATURITY?</span>
+                <h3>Why open-market α buybacks don&apos;t directly shrink root_prop — and what actually moves SN{selectedSubnet.netuid}&apos;s timeline</h3>
+              </div>
+              <span className={`playbook-badge ${capped ? "is-capped" : gatePassInfo.gatePassThrough < 0.75 ? "is-lift" : "is-neutral"}`}>
+                {capped
+                  ? `SN${selectedSubnet.netuid}: AT LP CAP · 0% EXTRA BUYBACK SPEEDUP`
+                  : gatePassInfo.gatePassThrough < 0.75
+                    ? `SN${selectedSubnet.netuid}: BELOW θ GATE (${(gatePassInfo.gatePassThrough * 100).toFixed(0)}% PASS) · INDIRECT LIFT POSSIBLE`
+                    : `SN${selectedSubnet.netuid}: ABOVE θ GATE (${(gatePassInfo.gatePassThrough * 100).toFixed(0)}% PASS) · BUYBACKS AID PRICE, NOT SPEED`}
+              </span>
+            </div>
+
+            <div className="maturity-playbook-grid">
+              <article>
+                <span>01 · DIRECT EFFECT OF OPERATOR BUYBACKS</span>
+                <strong>No direct speedup (and recycling bought α slows it)</strong>
+                <p>
+                  <code>root_prop = x / (x + α_issuance)</code> only falls when <code>α_issuance</code> grows (or global <code>root_tao</code> falls). Buying α from the pool swaps TAO for <em>existing</em> α — it mints <strong>0 new α</strong>. Burning bought α keeps <code>α_issuance</code> flat (0 speedup), while <strong>recycling</strong> bought α subtracts from <code>α_issuance</code> and actually <em>raises</em> <code>root_prop</code>.
+                </p>
+              </article>
+
+              <article>
+                <span>02 · INDIRECT EFFECT VIA α_IN ON SN{selectedSubnet.netuid}</span>
+                <strong>
+                  {capped
+                    ? "Already at the protocol speed limit (α_in = cap)"
+                    : gatePassInfo.gatePassThrough < 0.75
+                      ? "Sustained buybacks crossing θ can lift α_in toward cap"
+                      : "Spot cancels out once EMA catches up (short-term drag)"}
+                </strong>
+                <p>
+                  {capped
+                    ? `Pool injection is capped at α_in = min(τ_in/spot, root_prop × α_rate). SN${selectedSubnet.netuid} already hits that ceiling (${alphaBeforeCap.toFixed(3)} ≥ ${alphaCap.toFixed(3)} α/blk), so operator buybacks support token price and buy pressure, but cannot accelerate root_prop decay any further.`
+                    : gatePassInfo.gatePassThrough < 0.75
+                      ? `SN${selectedSubnet.netuid} currently loses ${((1 - gatePassInfo.gatePassThrough) * 100).toFixed(0)}% of its demand share to the rank-${effectiveGateRank} Hill gate (τ_in/spot = ${alphaBeforeCap.toFixed(3)} vs ${alphaCap.toFixed(3)} α/blk cap). Sustained buybacks that lift spot and hold long enough for the ~4-week EMA (201,600-block ramp) to cross θ increase τ_in faster than spot, pushing α_in up toward the Max cap speed limit.`
+                      : `SN${selectedSubnet.netuid} already clears ${(gatePassInfo.gatePassThrough * 100).toFixed(0)}% of the rank-${effectiveGateRank} Hill gate. In the short term, buybacks raise spot faster than the lagging ~4-week EMA, slightly reducing τ_in/spot (α_in). Once EMA catches up, spot cancels out of τ_in/spot ≈ 0.5 / Σ EMA — so buybacks support price, not faster maturity.`}
+                </p>
+              </article>
+
+              <article>
+                <span>03 · WHAT AN OWNER ACTUALLY CONTROLS</span>
+                <strong>Minimize drag: 0% burn · 0% recycle · stay above θ</strong>
+                <ul>
+                  <li><strong>Avoid 100% miner burn (<code>α_out only</code>):</strong> burning miner incentive cuts <code>τ_in</code> → cuts <code>α_in</code> to 0, slowing maturity to 1.0 α/block.</li>
+                  <li><strong>Keep <code>recycle</code> at 0% (prefer <code>burn</code>):</strong> burned α stays in <code>α_issuance</code>; a 33% recycle slot stretches maturity by ~49%.</li>
+                  <li><strong>Clear the rank-{effectiveGateRank} θ gate:</strong> the only indirect way demand/buybacks raise <code>α_in</code>, hard-capped at <code>Max cap</code>.</li>
+                </ul>
+              </article>
             </div>
           </section>
 
