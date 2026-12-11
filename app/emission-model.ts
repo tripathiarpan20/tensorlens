@@ -423,20 +423,29 @@ export function calculateEmissionSplitBreakdown(
   };
 }
 
+export type AlphaPriceEmaMode = "fixed" | "scale" | "converge";
+
 // An explicit sensitivity assumption, not a forecast of EMA convergence.
 export function applyAlphaPriceScenario(
   subnets: SubnetPoint[],
   netuid: number,
   targetPrice: number | null,
-  scaleEma = false,
+  scaleEma: boolean | AlphaPriceEmaMode = false,
 ) {
   if (targetPrice === null || !Number.isFinite(targetPrice) || targetPrice < 1e-9) return subnets;
+  const mode: AlphaPriceEmaMode = scaleEma === true
+    ? "scale"
+    : scaleEma === false
+      ? "fixed"
+      : scaleEma;
   return subnets.map((subnet) => subnet.netuid === netuid ? {
     ...subnet,
     spotPrice: targetPrice,
-    emaPrice: scaleEma && subnet.spotPrice > 0
-      ? subnet.emaPrice * (targetPrice / subnet.spotPrice)
-      : subnet.emaPrice,
+    emaPrice: mode === "converge"
+      ? Math.min(targetPrice, 1)
+      : mode === "scale" && subnet.spotPrice > 0
+        ? subnet.emaPrice * (targetPrice / subnet.spotPrice)
+        : subnet.emaPrice,
   } : subnet);
 }
 
