@@ -44,6 +44,7 @@ import {
   setEmissionWeightSlot,
   solveBurnForShare,
   validateEmissionWeights,
+  type AlphaPriceEmaMode,
   type EmissionWeightPreset,
   type EmissionWeightSlot,
   type EmissionWeights,
@@ -1145,18 +1146,22 @@ export default function Home() {
   const [burnPercent, setBurnPercent] = useState(referenceSubnet.minerBurned * 100);
   const [priceEnabled, setPriceEnabled] = useState(false);
   const [targetPriceInput, setTargetPriceInput] = useState("");
-  const [scaleEma, setScaleEma] = useState(true);
+  const [emaMode, setEmaMode] = useState<AlphaPriceEmaMode>("scale");
   const targetPrice = Number(targetPriceInput);
   const validTargetPrice = targetPriceInput.trim() !== "" && Number.isFinite(targetPrice) && targetPrice >= 1e-9;
   const targetPriceArg = priceEnabled && validTargetPrice ? targetPrice : null;
   const priceAdjustedModelSubnets = useMemo(
-    () => applyAlphaPriceScenario(modelSubnets, referenceSubnet.netuid, targetPriceArg, scaleEma),
-    [modelSubnets, referenceSubnet.netuid, targetPriceArg, scaleEma],
+    () => applyAlphaPriceScenario(modelSubnets, referenceSubnet.netuid, targetPriceArg, emaMode),
+    [modelSubnets, referenceSubnet.netuid, targetPriceArg, emaMode],
   );
   const priceAdjustedReference = useMemo(
     () => priceAdjustedModelSubnets.find((subnet) => subnet.netuid === referenceSubnet.netuid)
-      ?? applyAlphaPriceScenario([referenceSubnet], referenceSubnet.netuid, targetPriceArg, scaleEma)[0],
-    [priceAdjustedModelSubnets, referenceSubnet, targetPriceArg, scaleEma],
+      ?? applyAlphaPriceScenario([referenceSubnet], referenceSubnet.netuid, targetPriceArg, emaMode)[0],
+    [priceAdjustedModelSubnets, referenceSubnet, targetPriceArg, emaMode],
+  );
+  const referenceSimulation = useMemo(
+    () => buildSimulationNetwork(modelSubnets, referenceSubnet, simulateEnabled),
+    [modelSubnets, referenceSubnet, simulateEnabled],
   );
   const simulation = useMemo(
     () => buildSimulationNetwork(priceAdjustedModelSubnets, priceAdjustedReference, simulateEnabled),
@@ -1195,7 +1200,31 @@ export default function Home() {
   const resetPriceScenario = () => {
     setPriceEnabled(false);
     setTargetPriceInput("");
-    setScaleEma(true);
+    setEmaMode("scale");
+  };
+  const togglePriceScenario = (enabled: boolean) => {
+    setPriceEnabled(enabled);
+    if (enabled) {
+      if (!validTargetPrice) {
+        const seedPrice = referenceSubnet.spotPrice > 0 ? referenceSubnet.spotPrice : 0.01;
+        setTargetPriceInput(String(seedPrice));
+      }
+      const hasLaggingOrZeroEma = referenceSubnet.emaPrice <= 0
+        || (referenceSubnet.spotPrice > 0 && referenceSubnet.emaPrice / referenceSubnet.spotPrice < 0.5);
+      if (hasLaggingOrZeroEma) {
+        setEmaMode("converge");
+      }
+    }
+  };
+  const applyTargetPricePreset = (price: number) => {
+    const formatted = String(Number(price.toPrecision(4)));
+    setTargetPriceInput(formatted);
+    if (!priceEnabled) {
+      setPriceEnabled(true);
+      const hasLaggingOrZeroEma = referenceSubnet.emaPrice <= 0
+        || (referenceSubnet.spotPrice > 0 && referenceSubnet.emaPrice / referenceSubnet.spotPrice < 0.5);
+      if (hasLaggingOrZeroEma) setEmaMode("converge");
+    }
   };
   const resetSplitScenario = (nextSubnet: ModeledSubnetPoint = referenceSubnet) => {
     setSplitEnabled(false);
@@ -1247,6 +1276,14 @@ export default function Home() {
 
   const burn = burnPercent / 100;
   const taoShare = calculateTaoShare(scenarioSubnets, gateBar, gateExponent, selectedSubnet.netuid, burn);
+  const referenceTaoShare = calculateTaoShare(
+    referenceSimulation.subnets,
+    gateBar,
+    gateExponent,
+    referenceSubnet.netuid,
+    burn,
+  );
+  const referenceTaoPerDay = referenceTaoShare * BLOCK_EMISSION_TAO * BLOCKS_PER_DAY;
   const maxShare = Math.max(
     calculateTaoShare(scenarioSubnets, gateBar, gateExponent, selectedSubnet.netuid, 0),
     0.0001,
@@ -1364,6 +1401,33 @@ export default function Home() {
     selectedSubnet.netuid,
     burn,
   );
+  const taoDeltaPerDay = totalTaoPerDay - referenceTaoPerDay;
+  const rawCrossoverRatio = !emissionsCurrentlyOff && taoPerBlock > 0 && selectedSubnet.spotPrice > 0 && alphaRate > 0
+    ? taoPerBlock / (selectedSubnet.spotPrice * alphaRate)
+    : null;
+  const scenarioCrossoverRootProp = rawCrossoverRatio !== null
+    ? Math.min(1, Math.max(0, rawCrossoverRatio))
+    : null;
+  const scenarioNetPositiveRootProp = rawCrossoverRatio !== null
+    ? rawCrossoverRatio - minerShare * (1 - burn)
+    : null;
+  const crossoverTargetPct = scenarioCrossoverRootProp !== null && scenarioCrossoverRootProp < 0.999
+    ? Math.min(80, Math.max(5, Number((scenarioCrossoverRootProp * 100).toFixed(1))))
+    : null;
+  const netPositiveTargetPct = scenarioNetPositiveRootProp !== null
+    && scenarioNetPositiveRootProp >= 0.05
+    && scenarioNetPositiveRootProp <= 0.8
+    ? Number((scenarioNetPositiveRootProp * 100).toFixed(1))
+    : null;
+  const emaModeLabel = emaMode === "converge"
+    ? "EMA converged"
+    : emaMode === "scale"
+      ? "EMA scaled"
+      : "spot only";
+  const applyTargetRootProp = (pct: number) => {
+    setMaturityTargetPct(Math.min(80, Math.max(5, Number(pct.toFixed(1)))));
+    setActiveTab("maturity");
+  };
   const targetLpCeilingAtMaturity = maturityProjection
     ? alphaEmissionRate(Math.max(selectedSubnet.totalAlpha, maturityProjection.targetAlpha))
       * maturityProjection.targetRootProportion
@@ -1791,13 +1855,233 @@ export default function Home() {
             <p>
               {simulateEnabled
                 ? simulation.usedSpotAsEmaProxy
-                  ? "Simulating SN" + selectedSubnet.netuid + " as emission-enabled against the fixed loaded θ gate. Because moving price is 0, spot price is used as a hypothetical EMA proxy (adjust via Model target alpha price on the Surfaces tab)."
+                  ? "Simulating SN" + selectedSubnet.netuid + " as emission-enabled against the fixed loaded θ gate. Because moving price is 0, spot price is used as a hypothetical EMA proxy (adjust via Model target alpha price below)."
                   : "Simulating SN" + selectedSubnet.netuid + " as emission-enabled against the fixed loaded θ gate. All other subnets and the loaded gate midpoint stay unchanged."
                 : "Turn this on to model what SN" + selectedSubnet.netuid + "'s TAO share, LP ceiling, buyback crossover, and net chain-buy pressure would look like once emissions are turned on (keeping the live θ gate fixed)."}
             </p>
           </div>
         </section>
       )}
+
+      <section className={`price-scenario ${priceEnabled && validTargetPrice ? "is-active" : ""}`} aria-label="Alpha price scenario">
+        <div className="price-scenario-head">
+          <label className="price-toggle">
+            <input
+              type="checkbox"
+              checked={priceEnabled}
+              aria-controls="price-scenario-controls"
+              onChange={(event) => togglePriceScenario(event.target.checked)}
+            />
+            Model target alpha price
+            <em className="ownership-tag is-indirect">Owner-influenced</em>
+          </label>
+          <span className="price-scope-badge">
+            {priceEnabled && validTargetPrice
+              ? `Active: ${selectedSubnet.spotPrice.toFixed(4)} τ/α · ${emaModeLabel} · Synced across Surfaces & Root Prop`
+              : "Shared across Emissions Surfaces & Root Prop Maturity"}
+          </span>
+        </div>
+        <p>
+          Model a target alpha price (e.g. a price a revenue-backed subnet intends to defend via buybacks or organic demand) to see how TAO emissions, θ-gate pass-through, and buyback crossover shift — then pick your target <code>root_prop</code> or compare all three surfaces.
+        </p>
+        {priceEnabled && (
+          <div id="price-scenario-controls" className="price-scenario-controls">
+            <div className="price-input-row">
+              <label className="price-field" htmlFor="target-alpha-price">
+                Target alpha price · τ / α
+                <input
+                  id="target-alpha-price"
+                  type="number"
+                  min="0.000000001"
+                  step="any"
+                  value={targetPriceInput}
+                  onChange={(event) => setTargetPriceInput(event.target.value)}
+                  aria-invalid={!validTargetPrice}
+                  aria-describedby="price-scenario-status price-assumption"
+                />
+              </label>
+              <div className="price-reference" id="price-scenario-status" role="status">
+                <span>
+                  Ref spot {referenceSubnet.spotPrice.toFixed(6)} τ · Ref EMA {referenceSubnet.emaPrice.toFixed(6)} τ
+                </span>
+                <b>
+                  {validTargetPrice
+                    ? `Target $${(targetPrice * taoUsdRate).toFixed(4)} / α${referenceSubnet.spotPrice > 0 ? ` (${(targetPrice / referenceSubnet.spotPrice).toFixed(2)}× spot)` : ""}`
+                    : "Enter a price of at least 0.000000001 τ / α. Reference price is in use."}
+                </b>
+              </div>
+              <button type="button" className="price-reset" onClick={resetPriceScenario}>
+                Reset to reference
+              </button>
+            </div>
+
+            <div className="price-presets-row" role="group" aria-label="Target alpha price presets">
+              <span className="price-row-label">QUICK TARGETS</span>
+              {referenceSubnet.spotPrice > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className={`price-preset-btn ${validTargetPrice && Math.abs(targetPrice - referenceSubnet.spotPrice) < 1e-7 ? "is-active" : ""}`}
+                    onClick={() => applyTargetPricePreset(referenceSubnet.spotPrice)}
+                  >
+                    Ref ({referenceSubnet.spotPrice.toFixed(4)} τ)
+                  </button>
+                  <button
+                    type="button"
+                    className={`price-preset-btn ${validTargetPrice && Math.abs(targetPrice - referenceSubnet.spotPrice * 2) / (referenceSubnet.spotPrice * 2) < 0.01 ? "is-active" : ""}`}
+                    onClick={() => applyTargetPricePreset(referenceSubnet.spotPrice * 2)}
+                  >
+                    2× spot
+                  </button>
+                  <button
+                    type="button"
+                    className={`price-preset-btn ${validTargetPrice && Math.abs(targetPrice - referenceSubnet.spotPrice * 5) / (referenceSubnet.spotPrice * 5) < 0.01 ? "is-active" : ""}`}
+                    onClick={() => applyTargetPricePreset(referenceSubnet.spotPrice * 5)}
+                  >
+                    5× spot
+                  </button>
+                </>
+              )}
+              {[0.01, 0.02, 0.05, 0.1].map((preset) => (
+                <button
+                  type="button"
+                  key={preset}
+                  className={`price-preset-btn ${validTargetPrice && Math.abs(targetPrice - preset) < 1e-7 ? "is-active" : ""}`}
+                  onClick={() => applyTargetPricePreset(preset)}
+                >
+                  {preset} τ
+                </button>
+              ))}
+            </div>
+
+            <div className="price-ema-row">
+              <span className="price-row-label">EMA DEMAND RESPONSE</span>
+              <div className="price-ema-modes" role="group" aria-label="EMA demand response mode">
+                <button
+                  type="button"
+                  className={`price-ema-btn ${emaMode === "converge" ? "is-active" : ""}`}
+                  aria-pressed={emaMode === "converge"}
+                  onClick={() => setEmaMode("converge")}
+                >
+                  EMA converged (= target, max 1.0 τ)
+                </button>
+                <button
+                  type="button"
+                  className={`price-ema-btn ${emaMode === "scale" ? "is-active" : ""}`}
+                  aria-pressed={emaMode === "scale"}
+                  onClick={() => setEmaMode("scale")}
+                >
+                  Scale EMA proportionally
+                </button>
+                <button
+                  type="button"
+                  className={`price-ema-btn ${emaMode === "fixed" ? "is-active" : ""}`}
+                  aria-pressed={emaMode === "fixed"}
+                  onClick={() => setEmaMode("fixed")}
+                >
+                  Spot only (EMA fixed)
+                </button>
+              </div>
+              <p id="price-assumption">
+                {emaMode === "converge"
+                  ? "Steady-state EMA assumption: models EMA catching up to your sustained target price (~4-week ramp, protocol-capped at 1.0 τ). Best for young or revenue-backed subnets whose lagging EMA is currently near zero."
+                  : emaMode === "scale"
+                    ? "Proportional EMA scaling: multiplies current EMA by target ÷ spot (preserves current EMA/spot lag). Changes network TAO share and the linked burn curve."
+                    : "Spot-only scenario: EMA demand and TAO allocation stay fixed while LP ceiling, buyback crossover, and miner liquidation update immediately to target spot."}
+                {" "}Other subnets, supply, and the loaded rank-{effectiveGateRank} gate midpoint stay fixed.
+              </p>
+            </div>
+
+            {validTargetPrice && (
+              <div className="price-impact-strip" aria-label="Modeled alpha price impact on TAO emissions and target root proportion">
+                <article>
+                  <span>MODELED TAO ALLOCATION / DAY</span>
+                  <b className={!emissionsCurrentlyOff && taoDeltaPerDay > 0.01 ? "is-pos" : ""}>
+                    {emissionsCurrentlyOff ? "0.00 τ/d (off)" : `${compactTao(totalTaoPerDay)}/d`}
+                  </b>
+                  <small>
+                    {emissionsCurrentlyOff
+                      ? "Enable emissions preview above to model live TAO inflow"
+                      : `${sharePercent.toFixed(3)}% share · Δ ${compactSignedTao(taoDeltaPerDay)}/d vs ref`}
+                  </small>
+                </article>
+                <article>
+                  <span>RANK-{effectiveGateRank} θ GATE PASS-THROUGH</span>
+                  <b className={gatePassInfo.gatePassThrough >= 0.75 ? "is-pos" : ""}>
+                    {effectiveGateRank === 0 ? "100% (off)" : `${(gatePassInfo.gatePassThrough * 100).toFixed(1)}%`}
+                  </b>
+                  <small>
+                    Modeled EMA {selectedSubnet.emaPrice.toFixed(5)} τ · sᵢ {(gatePassInfo.burnAdjustedShare * 100).toFixed(3)}% vs θ {(gateBar * 100).toFixed(3)}%
+                  </small>
+                </article>
+                <article>
+                  <span>BUYBACK CROSSOVER ROOT_PROP</span>
+                  <b>
+                    {scenarioCrossoverRootProp === null
+                      ? "—"
+                      : scenarioCrossoverRootProp >= 0.999
+                        ? "Active at any %"
+                        : `< ${(scenarioCrossoverRootProp * 100).toFixed(1)}%`}
+                  </b>
+                  <small>
+                    {scenarioCrossoverRootProp === null
+                      ? "Needs positive TAO emission"
+                      : scenarioNetPositiveRootProp !== null && scenarioNetPositiveRootProp >= 0.05
+                        ? `Gross buybacks < ${(scenarioCrossoverRootProp * 100).toFixed(1)}% · Net buy > miner sell < ${(Math.min(1, scenarioNetPositiveRootProp) * 100).toFixed(1)}%`
+                        : `LP cap binds below ${(scenarioCrossoverRootProp * 100).toFixed(1)}% root_prop`}
+                  </small>
+                </article>
+                <article className="price-impact-actions">
+                  <span>DECIDE TARGET ROOT_PROP</span>
+                  <div className="price-cta-group">
+                    {emissionsCurrentlyOff && (
+                      <button
+                        type="button"
+                        className="price-cta-btn is-primary"
+                        onClick={() => setSimulateEnabled(true)}
+                      >
+                        Enable emissions preview
+                      </button>
+                    )}
+                    {crossoverTargetPct !== null && (
+                      <button
+                        type="button"
+                        className="price-cta-btn is-primary"
+                        onClick={() => applyTargetRootProp(crossoverTargetPct)}
+                      >
+                        Set target to crossover ({crossoverTargetPct.toFixed(1)}%)
+                      </button>
+                    )}
+                    {netPositiveTargetPct !== null && (crossoverTargetPct === null || Math.abs(netPositiveTargetPct - crossoverTargetPct) >= 1) && (
+                      <button
+                        type="button"
+                        className="price-cta-btn"
+                        onClick={() => applyTargetRootProp(netPositiveTargetPct)}
+                      >
+                        Set target to net-buy ({netPositiveTargetPct.toFixed(1)}%)
+                      </button>
+                    )}
+                    {activeTab === "surfaces" && (
+                      <button
+                        type="button"
+                        className="price-cta-btn"
+                        onClick={() => setActiveTab("maturity")}
+                      >
+                        View Root Prop Maturity →
+                      </button>
+                    )}
+                  </div>
+                  <small>
+                    {activeTab === "maturity"
+                      ? "M1 trajectory, buyback crossover, and milestone table below update live with this target price."
+                      : "Target price carries over directly into the Root Prop Maturity tab."}
+                  </small>
+                </article>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
 
       {activeTab === "maturity" && maturityProjection && (
         <section
@@ -1960,7 +2244,7 @@ export default function Home() {
                   </div>
                   <p className="maturity-regime-note" role="status">
                     {maturityRegime === "active"
-                      ? `Live routing (α_out + live α_in): uses SN${selectedSubnet.netuid}'s current ${sharePercent.toFixed(2)}% TAO share & spot price (${alphaBeforeCap.toFixed(3)} α/blk target vs ${alphaCap.toFixed(3)} α/blk cap${capped ? " — cap binding, already at max speed" : " — below cap"}).`
+                      ? `Live routing (α_out + live α_in): uses SN${selectedSubnet.netuid}'s ${priceEnabled && validTargetPrice ? `scenario ${sharePercent.toFixed(2)}% TAO share at ${selectedSubnet.spotPrice.toFixed(4)} τ/α (${emaModeLabel})` : `current ${sharePercent.toFixed(2)}% TAO share & spot price`} (${alphaBeforeCap.toFixed(3)} α/blk target vs ${alphaCap.toFixed(3)} α/blk cap${capped ? " — cap binding, already at max speed" : " — below cap"}).`
                       : maturityRegime === "max-cap"
                         ? "Max cap (protocol speed limit): assumes TAO inflow saturates the LP cap every block (α_in = root_prop × α_rate, up to ~2 α/blk early). No owner action can mature root_prop faster than this."
                         : "α_out only (0% TAO emission): zero pool injection (α_in = 0). Corresponds to an owner setting MinerBurned → 100% (driving TAO emissions to 0%), sitting far below the θ gate, or having emissions disabled — only α_out (1 α/blk × (1 − recycle)) grows alpha_issuance."}
@@ -2233,44 +2517,6 @@ export default function Home() {
             ))}
           </select>
         </label>
-      </section>
-
-      <section className="price-scenario" aria-label="Alpha price scenario">
-        <label className="price-toggle">
-          <input type="checkbox" checked={priceEnabled} aria-controls="price-scenario-controls"
-            onChange={(event) => {
-              setPriceEnabled(event.target.checked);
-              if (event.target.checked && !validTargetPrice) {
-                setTargetPriceInput(String(referenceSubnet.spotPrice > 0 ? referenceSubnet.spotPrice : 0.01));
-              }
-            }} />
-          Model target alpha price
-          <em className="ownership-tag is-indirect">Owner-influenced</em>
-        </label>
-        <p>Alpha price can be influenced by the subnet owner to some extent via chain buybacks, miner-burn strategy, and subnet demand. Explore a target price, then compare all three sections.</p>
-        {priceEnabled && <div id="price-scenario-controls" className="price-scenario-controls">
-          <label className="price-field" htmlFor="target-alpha-price">
-            Target alpha price · τ / α
-            <input id="target-alpha-price" type="number" min="0.000000001" step="any"
-              value={targetPriceInput} onChange={(event) => setTargetPriceInput(event.target.value)}
-              aria-invalid={!validTargetPrice} aria-describedby="price-scenario-status price-assumption" />
-          </label>
-          <div className="price-reference" id="price-scenario-status" role="status">
-            <span>Reference {referenceSubnet.spotPrice.toFixed(6)} τ / α</span>
-            <b>{validTargetPrice
-              ? `Target $${(targetPrice * taoUsdRate).toFixed(4)} / α`
-              : "Enter a price of at least 0.000000001 τ / α. Reference price is in use."}</b>
-          </div>
-          <label className="price-toggle price-ema-toggle">
-            <input type="checkbox" checked={scaleEma} onChange={(event) => setScaleEma(event.target.checked)} />
-            Scale EMA demand price by the same percentage
-          </label>
-          <p id="price-assumption">{scaleEma
-            ? "Hypothetical EMA scaling changes network allocation and the linked burn curve; it does not predict when EMA catches up."
-            : "Spot-only scenario: EMA demand and the burn-to-TAO allocation curve stay fixed. Liquidation value and injection routing use the target price."}
-            {" "}Other subnets, root proportion, supply and the loaded gate midpoint stay fixed. All three sections use this scenario.</p>
-          <button type="button" className="price-reset" onClick={resetPriceScenario}>Reset to reference price</button>
-        </div>}
       </section>
 
       <section className="split-scenario" aria-label="Emission weight split modeler">
@@ -2657,7 +2903,7 @@ export default function Home() {
               <div><span>TOTAL ALPHA EMISSION / DAY</span><b>{compactTao(totalAlphaEmissionTaoPerDay)}</b></div>
               <div><span>GROSS TAO ALLOCATION VALUE / DAY</span><b>{compactUnsignedUsd(taoUsd)}</b></div>
               <div><span>TAO / BLOCK</span><b>{taoPerBlock.toFixed(5)} τ</b></div>
-              <div><span>{priceEnabled && validTargetPrice && scaleEma ? "SCENARIO EMA PRICE" : "EMA PRICE"}</span><b>{selectedSubnet.emaPrice.toFixed(6)}</b></div>
+              <div><span>{priceEnabled && validTargetPrice && emaMode !== "fixed" ? "SCENARIO EMA PRICE" : "EMA PRICE"}</span><b>{selectedSubnet.emaPrice.toFixed(6)}</b></div>
             </div>
             <button className="reset-scenario" type="button" onClick={resetScenario}>Reset to reference burn ↗</button>
           </aside>

@@ -55,6 +55,12 @@ test("server-renders the Tensor Lens emissions dashboard", async () => {
     html.indexOf("CHOOSE A SUBNET") < html.indexOf("NETWORK THETA GATE"),
     "CHOOSE A SUBNET should appear before NETWORK THETA GATE",
   );
+  assert.match(html, /Model target alpha price/i);
+  assert.match(html, /Shared across Emissions Surfaces &amp; Root Prop Maturity/i);
+  assert.ok(
+    html.indexOf("Model target alpha price") < html.indexOf('id="panel-surfaces"'),
+    "Model target alpha price should render outside the Surfaces tabpanel so it is shared with Root Prop Maturity",
+  );
   assert.match(html, /Why LP TAO is fixed.*reduce it/i);
   assert.match(html, /role="tablist"/i);
   assert.match(html, /Root Prop Maturity/i);
