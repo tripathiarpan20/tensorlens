@@ -59,6 +59,9 @@ test("server-renders the Tensor Lens emissions dashboard", async () => {
   assert.match(html, /role="tablist"/i);
   assert.match(html, /Root Prop Maturity/i);
   assert.match(html, /Emissions off \/ For sale/i);
+  assert.match(html, /Emissions disabled \/ For sale \(2\)/i);
+  assert.match(html, /SN109 · Subnet 109 · Startup · Emissions off/i);
+  assert.match(html, /SN134 · Subnet 134 · Startup · Emissions off/i);
   assert.doesNotMatch(html, /\$\$[0-9]/);
   assert.match(html, /value="51" selected="">SN<!-- -->51<!-- --> · <!-- -->lium\.io/);
   assert.match(html, /TaoStats|TAOSTATS CONNECTION/);

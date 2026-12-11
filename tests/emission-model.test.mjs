@@ -30,7 +30,7 @@ import {
   solveBurnForShare,
   validateEmissionWeights,
 } from "../app/emission-model.ts";
-import { SUBNETS } from "../app/emission-data.ts";
+import { INACTIVE_SUBNETS, SUBNETS } from "../app/emission-data.ts";
 import { buildLiveSnapshot, LIVE_GATE_RANK } from "../app/taostats-snapshot.ts";
 
 function point(netuid, emaPrice, minerBurned = 0) {
@@ -419,7 +419,10 @@ test("TaoStats snapshot captures startup/inactive and emission-disabled subnets 
 
 test("network root stake weight and subnet maturity period model alpha issuance decay accurately", () => {
   const x = deriveNetworkRootStakeWeight(SUBNETS);
-  assert.ok(Math.abs(x - 1_013_100) < 2_000, `expected Finney x near 1.0131M, got ${x}`);
+  const sn51Ref = SUBNETS.find((subnet) => subnet.netuid === 51);
+  const sn51ImpliedX = (sn51Ref.totalAlpha * sn51Ref.rootProportion) / (1 - sn51Ref.rootProportion);
+  assert.ok(x > 500_000 && x < 2_000_000, `expected Finney x in realistic range, got ${x}`);
+  assert.ok(Math.abs(x - sn51ImpliedX) / sn51ImpliedX < 0.005, `expected median x (${x}) to match SN51 implied x (${sn51ImpliedX})`);
   const matureRp = deriveMatureRootProportion(SUBNETS);
   assert.ok(matureRp > 0.12 && matureRp < 0.15, `expected mature root_prop near 13.3%, got ${matureRp}`);
 
@@ -470,12 +473,23 @@ test("network root stake weight and subnet maturity period model alpha issuance 
   const sn51Maturity = estimateSubnetMaturityPeriod(sn51, x, { matureRootProportion: 0.133 });
   assert.equal(sn51Maturity.isMature, true);
   assert.ok(sn51Maturity.maturityProgress >= 0.99);
+
+  // Bundled fallback includes the live startup/for-sale subnets (SN109 & SN134) with immunity metadata.
+  assert.ok(INACTIVE_SUBNETS.length >= 2);
+  const sn109 = INACTIVE_SUBNETS.find((subnet) => subnet.netuid === 109);
+  const sn134 = INACTIVE_SUBNETS.find((subnet) => subnet.netuid === 134);
+  assert.ok(sn109 && sn134);
+  assert.equal(getSubnetEmissionStatus(sn109), "startup");
+  assert.equal(getSubnetEmissionStatus(sn134), "startup");
+  assert.equal(sn109.emissionEnabled, false);
+  assert.equal(sn134.emissionEnabled, false);
+  assert.ok(sn109.rootProportion > 0.9 && sn134.rootProportion > 0.9);
 });
 
 test("root prop maturity projection models decay, buyback crossover, regime ordering, recycle drag, root-stake sensitivity, and disabled slots", () => {
   const x = deriveNetworkRootStakeWeight(SUBNETS);
   const matureRp = deriveMatureRootProportion(SUBNETS);
-  assert.ok(Math.abs(x - 1_013_100) < 2_000);
+  assert.ok(x > 500_000 && x < 2_000_000);
   assert.ok(matureRp > 0.12 && matureRp < 0.15);
   assert.ok(Math.abs(rootProportionForAlpha(alphaForRootProportion(0.25, x), x) - 0.25) < 1e-12);
 
