@@ -1933,7 +1933,7 @@ export default function Home() {
                 <p className="maturity-field-hint">Recycled α is removed from alpha_issuance (slows maturity); burned α stays counted in alpha_issuance.</p>
 
                 <label className="range-label maturity-compact-slider">
-                  <span>Root stake shift (x)</span>
+                  <span>Global root TAO / weight (x)</span>
                   <output>{maturityRootStakeDeltaPct > 0 ? `+${maturityRootStakeDeltaPct}%` : `${maturityRootStakeDeltaPct}%`}</output>
                   <input
                     type="range"
@@ -1943,10 +1943,29 @@ export default function Home() {
                     value={maturityRootStakeDeltaPct}
                     onChange={(event) => setMaturityRootStakeDeltaPct(Number(event.target.value))}
                   />
-                  <span className="range-min">−50% root</span>
-                  <span className="range-max">+100% root</span>
+                  <span className="range-min">−50% (rotate to α)</span>
+                  <span className="range-max">+100% (flight to root)</span>
                 </label>
-                <p className="maturity-field-hint">Global chain factor x = root_tao × {DEFAULT_TAO_WEIGHT} (network-wide, not owner-controlled).</p>
+                <div className="maturity-presets" role="group" aria-label="Root stake shift presets">
+                  {[
+                    { pct: -50, label: "−50% α rotation" },
+                    { pct: -25, label: "−25% to α" },
+                    { pct: 0, label: "0% Today" },
+                    { pct: 25, label: "+25% to Root" },
+                  ].map((preset) => (
+                    <button
+                      type="button"
+                      key={preset.pct}
+                      className={maturityRootStakeDeltaPct === preset.pct ? "is-active" : ""}
+                      onClick={() => setMaturityRootStakeDeltaPct(preset.pct)}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="maturity-field-hint">
+                  Global <code>x = root_tao × {DEFAULT_TAO_WEIGHT}</code> (~{(maturityProjection.impliedRootTao / 1_000_000).toFixed(2)}M root τ). Drops when validators &amp; stakers unstake TAO from Root (SN0) to rotate into subnet alphas, or if governance lowers <code>tao_weight</code>; rises on flight back to Root.
+                </p>
 
                 <div className="maturity-control-group">
                   <span className="maturity-control-label">HORIZON</span>
@@ -2051,6 +2070,14 @@ export default function Home() {
                   <li><strong>Keep <code>recycle</code> at 0% (prefer <code>burn</code>):</strong> burned α stays in <code>α_issuance</code>; a 33% recycle slot stretches maturity by ~49%.</li>
                   <li><strong>Clear the rank-{effectiveGateRank} θ gate:</strong> the only indirect way demand/buybacks raise <code>α_in</code>, hard-capped at <code>Max cap</code>.</li>
                 </ul>
+              </article>
+
+              <article>
+                <span>04 · GLOBAL ROOT STAKE FACTOR (x = ROOT_TAO × {DEFAULT_TAO_WEIGHT})</span>
+                <strong>Driven by staker/validator rotation out of Root (SN0) &amp; governance</strong>
+                <p>
+                  <code>x</code> shrinks whenever TAO holders and validators manually <strong>unstake from Root (SN0)</strong> to rotate into subnet alpha tokens (reducing global <code>root_tao</code>, currently ~{(maturityProjection.baseRootStakeWeight / DEFAULT_TAO_WEIGHT / 1_000_000).toFixed(2)}M τ), or if chain governance lowers <code>tao_weight</code> ({DEFAULT_TAO_WEIGHT}). Because <code>root_tao</code> is shared network-wide, no single owner controls it—but broad rotation from Root into dTAO alphas immediately lowers <code>root_prop</code> and speeds up maturity across every subnet.
+                </p>
               </article>
             </div>
           </section>
