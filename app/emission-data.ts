@@ -15,6 +15,13 @@ export type SubnetPoint = {
   recycleShare?: number;
   gammaShare?: number;
   emaFromReference: boolean;
+  registrationBlockNumber?: number;
+  startupMode?: boolean;
+  subnetIsActive?: boolean;
+  registrationAllowed?: boolean;
+  emissionEligible?: boolean;
+  isImmune?: boolean;
+  immunityBlocksRemaining?: number;
 };
 
 export const LIVE_CAPTURE = "2026-12-10T09:26:48.000Z";
