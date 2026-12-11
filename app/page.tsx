@@ -25,9 +25,13 @@ import {
   calculateGrossAllocationGapUsd,
   calculateMinerLiquidation,
   calculateTaoShare,
+  DEFAULT_TAO_WEIGHT,
+  deriveMatureRootProportion,
+  deriveNetworkRootStakeWeight,
   deriveRankGateBar,
   estimateLpCeilingAndMaturity,
   getEmissionWeightBounds,
+  projectRootPropMaturity,
   resolveMinerShare,
   resolveSubnetEmissionWeights,
   setEmissionWeightSlot,
@@ -36,7 +40,9 @@ import {
   type EmissionWeightPreset,
   type EmissionWeightSlot,
   type EmissionWeights,
+  type MaturityRegime,
   type ModeledSubnetPoint,
+  type RootPropMaturityProjection,
 } from "./emission-model";
 import type { LiveSnapshot } from "./taostats-snapshot";
 
@@ -129,6 +135,390 @@ function shortDate(value: string) {
     timeZone: "UTC",
     timeZoneName: "short",
   }).format(new Date(value));
+}
+
+function formatMaturityEta(days: number | null) {
+  if (days === null || !Number.isFinite(days)) return "> 10 yr";
+  if (days <= 0.5) return "Reached";
+  if (days < 60) return `${Math.round(days)}d`;
+  if (days < 730) return `${(days / 30.4375).toFixed(1)} mo (${Math.round(days)}d)`;
+  return `${(days / 365.25).toFixed(1)} yr (${Math.round(days)}d)`;
+}
+
+function projectedCalendarDate(baseIso: string, addDays: number | null) {
+  if (addDays === null || !Number.isFinite(addDays)) return "Beyond 10y horizon";
+  const baseMs = Date.parse(baseIso);
+  const startMs = Number.isFinite(baseMs) ? baseMs : Date.now();
+  const target = new Date(startMs + addDays * 86_400_000);
+  return new Intl.DateTimeFormat("en-GB", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(target);
+}
+
+type MaturityChartMode = "root-prop" | "routing";
+
+function MaturityTrajectoryCanvas({
+  projection,
+  chartMode,
+  horizonDays,
+  minerLiquidationTaoPerDay,
+  scrubIndex,
+  onScrubIndex,
+}: {
+  projection: RootPropMaturityProjection;
+  chartMode: MaturityChartMode;
+  horizonDays: number;
+  minerLiquidationTaoPerDay: number;
+  scrubIndex: number | null;
+  onScrubIndex: (index: number | null) => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [sizeTick, setSizeTick] = useState(0);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const observer = new ResizeObserver(() => setSizeTick((value) => value + 1));
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(rect.width * dpr);
+    canvas.height = Math.round(rect.height * dpr);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const w = rect.width;
+    const h = rect.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const pad = { top: 44, right: 26, bottom: 48, left: w < 520 ? 48 : 62 };
+    const plotW = Math.max(40, w - pad.left - pad.right);
+    const plotH = Math.max(40, h - pad.top - pad.bottom);
+    const xForDay = (day: number) => pad.left + (Math.min(horizonDays, Math.max(0, day)) / Math.max(1, horizonDays)) * plotW;
+
+    const series = projection.series;
+    const baseline = projection.alphaOutOnlySeries;
+    if (!series.length) return;
+
+    const maxTaoY = chartMode === "routing"
+      ? Math.max(
+        1,
+        minerLiquidationTaoPerDay * 1.15,
+        ...series.map((p) => Math.max(p.lpTaoPerDay, p.chainBuyTaoPerDay) * 1.12),
+      )
+      : 1;
+    const yForValue = (value: number) => {
+      const clamped = chartMode === "root-prop"
+        ? Math.min(1, Math.max(0, value))
+        : Math.min(maxTaoY, Math.max(0, value));
+      const frac = chartMode === "root-prop" ? clamped : clamped / maxTaoY;
+      return pad.top + (1 - frac) * plotH;
+    };
+
+    // Grid lines & Y-axis ticks
+    ctx.font = `700 ${w < 500 ? 9 : 10}px monospace`;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    const yTicks = chartMode === "root-prop" ? [0, 0.25, 0.5, 0.75, 1] : [0, 0.25, 0.5, 0.75, 1].map((f) => f * maxTaoY);
+    for (const tick of yTicks) {
+      const y = yForValue(tick);
+      ctx.strokeStyle = "rgba(255,255,255,.1)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(pad.left, y);
+      ctx.lineTo(pad.left + plotW, y);
+      ctx.stroke();
+      ctx.fillStyle = "#8a8880";
+      const label = chartMode === "root-prop"
+        ? `${Math.round(tick * 100)}%`
+        : `${tick >= 100 ? tick.toFixed(0) : tick.toFixed(1)} τ`;
+      ctx.fillText(label, pad.left - 10, y);
+    }
+
+    // X-axis ticks (months or years)
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    const xStepDays = horizonDays <= 365 ? 90 : horizonDays <= 730 ? 180 : 365;
+    for (let d = 0; d <= horizonDays; d += xStepDays) {
+      const x = xForDay(d);
+      ctx.strokeStyle = "rgba(255,255,255,.07)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, pad.top);
+      ctx.lineTo(x, pad.top + plotH);
+      ctx.stroke();
+      ctx.fillStyle = "#8a8880";
+      const xLabel = d === 0
+        ? "TODAY"
+        : d % 365 === 0
+          ? `${d / 365}Y`
+          : `${Math.round(d / 30.4375)}M`;
+      ctx.fillText(xLabel, x, pad.top + plotH + 12);
+    }
+
+    // Plot border
+    ctx.strokeStyle = "rgba(255,255,255,.25)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(pad.left, pad.top, plotW, plotH);
+
+    const drawSeries = (
+      points: Array<{ x: number; y: number }>,
+      color: string,
+      width: number,
+      dashed = false,
+      glow = false,
+    ) => {
+      if (points.length < 2) return;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(points[0].x, points[0].y);
+      for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      if (dashed) ctx.setLineDash([6, 5]);
+      if (glow) {
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 12;
+      }
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    if (chartMode === "root-prop") {
+      // Target horizontal line
+      const targetY = yForValue(projection.targetRootProportion);
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = "rgba(217,255,67,.75)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(pad.left, targetY);
+      ctx.lineTo(pad.left + plotW, targetY);
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = "#d9ff43";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(`TARGET ${(projection.targetRootProportion * 100).toFixed(1)}%`, pad.left + plotW - 6, targetY - 4);
+
+      // Buyback crossover threshold line
+      if (
+        projection.buybackCrossoverRootProp !== null
+        && projection.buybackCrossoverRootProp > 0.02
+        && projection.buybackCrossoverRootProp < 0.98
+      ) {
+        const buyY = yForValue(projection.buybackCrossoverRootProp);
+        ctx.save();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = "rgba(255,159,67,.7)";
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(pad.left, buyY);
+        ctx.lineTo(pad.left + plotW, buyY);
+        ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle = "#ff9f43";
+        ctx.textAlign = "left";
+        ctx.textBaseline = buyY < pad.top + 20 ? "top" : "bottom";
+        ctx.fillText(
+          `BUYBACKS ON < ${(projection.buybackCrossoverRootProp * 100).toFixed(1)}%`,
+          pad.left + 8,
+          buyY < pad.top + 20 ? buyY + 4 : buyY - 4,
+        );
+      }
+
+      // Comparison baseline curve (alpha_out only)
+      const basePts = baseline.map((p) => ({ x: xForDay(p.day), y: yForValue(p.rootProportion) }));
+      drawSeries(basePts, "rgba(180,178,170,.65)", 1.5, true, false);
+
+      // Area fill under primary curve
+      const primaryPts = series.map((p) => ({ x: xForDay(p.day), y: yForValue(p.rootProportion) }));
+      const gradient = ctx.createLinearGradient(0, pad.top, 0, pad.top + plotH);
+      gradient.addColorStop(0, "rgba(255,63,145,.28)");
+      gradient.addColorStop(1, "rgba(255,63,145,0)");
+      ctx.beginPath();
+      ctx.moveTo(primaryPts[0].x, pad.top + plotH);
+      for (const pt of primaryPts) ctx.lineTo(pt.x, pt.y);
+      ctx.lineTo(primaryPts[primaryPts.length - 1].x, pad.top + plotH);
+      ctx.closePath();
+      ctx.fillStyle = gradient;
+      ctx.fill();
+
+      drawSeries(primaryPts, "#ff3f91", 2.5, false, true);
+
+      // Highlight buyback crossover dot
+      if (
+        projection.buybackCrossoverDays !== null
+        && projection.buybackCrossoverDays > 0
+        && projection.buybackCrossoverDays <= horizonDays
+        && projection.buybackCrossoverRootProp !== null
+      ) {
+        const cx = xForDay(projection.buybackCrossoverDays);
+        const cy = yForValue(projection.buybackCrossoverRootProp);
+        ctx.beginPath();
+        ctx.arc(cx, cy, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = "#ff9f43";
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(cx, cy, 10, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(255,159,67,.75)";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+
+      // Highlight target ETA dot
+      if (
+        projection.targetEtaDays !== null
+        && projection.targetEtaDays >= 0
+        && projection.targetEtaDays <= horizonDays
+      ) {
+        const tx = xForDay(projection.targetEtaDays);
+        const ty = yForValue(projection.targetRootProportion);
+        ctx.beginPath();
+        ctx.arc(tx, ty, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = "#d9ff43";
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(tx, ty, 10.5, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(217,255,67,.85)";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+    } else {
+      // Routing view: LP TAO/day vs Chain-Buy TAO/day + Miner Liquidation reference
+      const lpPts = series.map((p) => ({ x: xForDay(p.day), y: yForValue(p.lpTaoPerDay) }));
+      const buyPts = series.map((p) => ({ x: xForDay(p.day), y: yForValue(p.chainBuyTaoPerDay) }));
+      const minerY = yForValue(minerLiquidationTaoPerDay);
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = "rgba(255,63,145,.8)";
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(pad.left, minerY);
+      ctx.lineTo(pad.left + plotW, minerY);
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = "#ff619f";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "bottom";
+      ctx.fillText(`MINER SELL ${compactTao(minerLiquidationTaoPerDay)}/D`, pad.left + plotW - 6, minerY - 4);
+
+      drawSeries(lpPts, "#d9ff43", 2.2, false, true);
+      drawSeries(buyPts, "#ff9f43", 2.5, false, true);
+    }
+
+    // Active scrub crosshair
+    const activeIdx = scrubIndex !== null ? Math.min(series.length - 1, Math.max(0, scrubIndex)) : null;
+    if (activeIdx !== null) {
+      const point = series[activeIdx];
+      const sx = xForDay(point.day);
+      ctx.save();
+      ctx.strokeStyle = "rgba(255,255,255,.45)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(sx, pad.top);
+      ctx.lineTo(sx, pad.top + plotH);
+      ctx.stroke();
+      ctx.restore();
+
+      const sy = chartMode === "root-prop"
+        ? yForValue(point.rootProportion)
+        : yForValue(point.chainBuyTaoPerDay);
+      ctx.beginPath();
+      ctx.arc(sx, sy, 6, 0, Math.PI * 2);
+      ctx.fillStyle = "#ffffff";
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(sx, sy, 11, 0, Math.PI * 2);
+      ctx.strokeStyle = chartMode === "root-prop" ? "#ff3f91" : "#ff9f43";
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    }
+  }, [chartMode, horizonDays, minerLiquidationTaoPerDay, projection, scrubIndex, sizeTick]);
+
+  const handlePointer = (clientX: number, target: HTMLCanvasElement) => {
+    const rect = target.getBoundingClientRect();
+    const padLeft = rect.width < 520 ? 48 : 62;
+    const padRight = 26;
+    const plotW = Math.max(1, rect.width - padLeft - padRight);
+    const frac = Math.min(1, Math.max(0, (clientX - rect.left - padLeft) / plotW));
+    const idx = Math.round(frac * Math.max(0, projection.series.length - 1));
+    onScrubIndex(idx);
+  };
+
+  return (
+    <div className="canvas-stage maturity-canvas-stage">
+      <canvas
+        ref={canvasRef}
+        className="surface-canvas maturity-canvas"
+        role="img"
+        tabIndex={0}
+        aria-label={chartMode === "root-prop"
+          ? "Projected root proportion decay trajectory over time with alpha-out baseline, target maturity threshold, and buyback crossover line."
+          : "Projected daily LP TAO ceiling versus gross chain-buy TAO and miner liquidation over subnet maturity."}
+        onPointerDown={(event) => {
+          event.currentTarget.setPointerCapture(event.pointerId);
+          handlePointer(event.clientX, event.currentTarget);
+        }}
+        onPointerMove={(event) => {
+          if (event.pointerType === "mouse" || event.buttons > 0) {
+            handlePointer(event.clientX, event.currentTarget);
+          }
+        }}
+        onPointerLeave={() => onScrubIndex(null)}
+        onKeyDown={(event) => {
+          const maxIdx = Math.max(0, projection.series.length - 1);
+          const current = scrubIndex ?? 0;
+          if (event.key === "ArrowRight") {
+            event.preventDefault();
+            onScrubIndex(Math.min(maxIdx, current + 3));
+          } else if (event.key === "ArrowLeft") {
+            event.preventDefault();
+            onScrubIndex(Math.max(0, current - 3));
+          } else if (event.key === "Home") {
+            event.preventDefault();
+            onScrubIndex(0);
+          } else if (event.key === "End") {
+            event.preventDefault();
+            onScrubIndex(maxIdx);
+          } else if (event.key === "Escape") {
+            onScrubIndex(null);
+          }
+        }}
+      >
+        Your browser does not support canvas.
+      </canvas>
+      <div className="interaction-hint">HOVER OR DRAG TO SCRUB TIMELINE &nbsp; / &nbsp; ← → KEYS TO STEP</div>
+      <div className="graph-legend">
+        {chartMode === "root-prop" ? (
+          <>
+            <span className="legend-swatch is-pink" /> Projected root_prop
+            <span className="legend-swatch is-dashed" /> α_out only
+            <span className="legend-swatch is-acid" /> Target
+            <span className="legend-swatch is-orange" /> Buybacks on
+          </>
+        ) : (
+          <>
+            <span className="legend-swatch is-acid" /> LP TAO / day
+            <span className="legend-swatch is-orange" /> Gross Chain Buy / day
+            <span className="legend-swatch is-pink" /> Miner sell / day
+          </>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function IsometricSurface({
@@ -625,6 +1015,7 @@ function SplitSlotControl({
 }
 
 export default function Home() {
+  const [activeTab, setActiveTab] = useState<"surfaces" | "maturity">("surfaces");
   const [selectedNetuid, setSelectedNetuid] = useState(51);
   const [snapshot, setSnapshot] = useState<LiveSnapshot | null>(null);
   const [gateRank, setGateRank] = useState(FALLBACK_GATE_RANK);
@@ -633,6 +1024,21 @@ export default function Home() {
     () => modelSubnets.filter((subnet) => subnet.emissionEnabled),
     [modelSubnets],
   );
+  const networkRootStakeWeight = useMemo(
+    () => deriveNetworkRootStakeWeight(modelSubnets),
+    [modelSubnets],
+  );
+  const networkMatureRootProp = useMemo(
+    () => deriveMatureRootProportion(modelSubnets),
+    [modelSubnets],
+  );
+  const [maturityTargetPct, setMaturityTargetPct] = useState(Number((networkMatureRootProp * 100).toFixed(1)));
+  const [maturityRegime, setMaturityRegime] = useState<MaturityRegime>("active");
+  const [maturityHorizonDays, setMaturityHorizonDays] = useState(1095);
+  const [maturityRecycleOverride, setMaturityRecycleOverride] = useState<number | null>(null);
+  const [maturityRootStakeDeltaPct, setMaturityRootStakeDeltaPct] = useState(0);
+  const [maturityChartMode, setMaturityChartMode] = useState<MaturityChartMode>("root-prop");
+  const [maturityScrubIndex, setMaturityScrubIndex] = useState<number | null>(null);
   const availableGateRanks = Math.max(1, modelSubnets.filter(
     (subnet) => subnet.emaPrice > 0 && subnet.minerBurned < 1,
   ).length);
@@ -794,7 +1200,67 @@ export default function Home() {
     selectedSubnet.rootProportion,
     alphaRate,
     BLOCKS_PER_DAY,
+    networkMatureRootProp,
   );
+  const effectiveMaturityRecycle = maturityRecycleOverride !== null
+    ? maturityRecycleOverride / 100
+    : activeWeights.recycle;
+  const maturityProjection = activeTab === "maturity"
+    ? projectRootPropMaturity({
+      currentAlpha: selectedSubnet.totalAlpha,
+      currentRootProportion: selectedSubnet.rootProportion,
+      rootStakeWeight: networkRootStakeWeight,
+      rootStakeMultiplier: 1 + maturityRootStakeDeltaPct / 100,
+      taoPerBlock,
+      spotPrice: selectedSubnet.spotPrice,
+      minerShare,
+      minerBurn: burn,
+      recycleShare: effectiveMaturityRecycle,
+      regime: maturityRegime,
+      targetRootProportion: maturityTargetPct / 100,
+      matureReferenceRootProportion: networkMatureRootProp,
+      horizonDays: maturityHorizonDays,
+      blocksPerDay: BLOCKS_PER_DAY,
+    })
+    : null;
+  const youngestCohortRows = useMemo(
+    () => activeTab !== "maturity"
+      ? []
+      : [...enabledSubnets]
+        .sort((a, b) => b.rootProportion - a.rootProportion)
+        .slice(0, 8)
+        .map((subnet) => {
+          const quick = projectRootPropMaturity({
+            currentAlpha: subnet.totalAlpha,
+            currentRootProportion: subnet.rootProportion,
+            rootStakeWeight: networkRootStakeWeight,
+            taoPerBlock: calculateTaoShare(modelSubnets, gateBar, gateExponent, subnet.netuid, subnet.minerBurned) * BLOCK_EMISSION_TAO,
+            spotPrice: subnet.spotPrice,
+            minerShare: resolveMinerShare(subnet.minerShare, MINER_FRACTION),
+            minerBurn: subnet.minerBurned,
+            recycleShare: subnet.recycleShare ?? 0,
+            regime: "active",
+            targetRootProportion: networkMatureRootProp,
+            matureReferenceRootProportion: networkMatureRootProp,
+            horizonDays: 365,
+            blocksPerDay: BLOCKS_PER_DAY,
+          });
+          return { subnet, targetEtaDays: quick.targetEtaDays };
+        }),
+    [activeTab, enabledSubnets, gateBar, gateExponent, modelSubnets, networkMatureRootProp, networkRootStakeWeight],
+  );
+  const scrubbedPoint = maturityProjection && maturityScrubIndex !== null
+    ? maturityProjection.series[Math.min(maturityProjection.series.length - 1, Math.max(0, maturityScrubIndex))] ?? null
+    : null;
+  const captureIso = snapshot?.capturedAt ?? FALLBACK_LIVE_CAPTURE;
+  const resetMaturityAssumptions = () => {
+    setMaturityTargetPct(Number((networkMatureRootProp * 100).toFixed(1)));
+    setMaturityRegime("active");
+    setMaturityHorizonDays(1095);
+    setMaturityRecycleOverride(null);
+    setMaturityRootStakeDeltaPct(0);
+    setMaturityScrubIndex(null);
+  };
   const referenceSplitBreakdown = calculateEmissionSplitBreakdown(
     alphaRate,
     selectedSubnet.spotPrice,
@@ -830,6 +1296,8 @@ export default function Home() {
     if (!nextSubnet) return;
     resetPriceScenario();
     resetSplitScenario(nextSubnet);
+    setMaturityRecycleOverride(null);
+    setMaturityScrubIndex(null);
     setSelectedNetuid(nextNetuid);
     setBurnPercent(nextSubnet.minerBurned * 100);
   };
@@ -879,10 +1347,11 @@ export default function Home() {
       <nav className="nav-shell">
         <a className="wordmark" href="#top" aria-label="Tensor Lens home">TENSOR<span>LENS</span></a>
         <div className="nav-links">
-          <a href="#chain-buys">Net pressure</a>
-          <a href="#alpha-surface">Alpha cap</a>
-          <a href="#value-surface">Gross comparison</a>
-          <a href="#method">Method</a>
+          <a href="#chain-buys" onClick={() => setActiveTab("surfaces")}>Net pressure</a>
+          <a href="#alpha-surface" onClick={() => setActiveTab("surfaces")}>Alpha cap</a>
+          <a href="#value-surface" onClick={() => setActiveTab("surfaces")}>Gross comparison</a>
+          <a href="#root-prop-maturity" onClick={() => setActiveTab("maturity")}>Root prop maturity</a>
+          <a href="#method" onClick={() => setActiveTab("surfaces")}>Method</a>
         </div>
         <div className="nav-meta"><span className={`pulse ${snapshot ? "" : "fallback"}`} /> FINNEY · {snapshot ? "LIVE" : "FALLBACK"}</div>
       </nav>
@@ -921,6 +1390,358 @@ export default function Home() {
           ? `TaoStats feeds reconciled across blocks ${snapshot.blockMin.toLocaleString()}–${snapshot.blockMax.toLocaleString()}.`
           : "These bundled values are for offline display only. Enter a TaoStats key below and choose Load live before comparing emissions."}</p>
       </div>
+
+      <div
+        className="workspace-tabs"
+        role="tablist"
+        aria-label="Tensor Lens workspaces"
+      >
+        <button
+          id="tab-surfaces"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "surfaces"}
+          aria-controls="panel-surfaces"
+          className={`workspace-tab ${activeTab === "surfaces" ? "is-active" : ""}`}
+          onClick={() => setActiveTab("surfaces")}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+              event.preventDefault();
+              setActiveTab("maturity");
+            }
+          }}
+        >
+          <span>01</span>
+          <strong>Emissions Surfaces</strong>
+          <small>3D burn · LP cap · emission split</small>
+        </button>
+        <button
+          id="tab-maturity"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "maturity"}
+          aria-controls="panel-maturity"
+          className={`workspace-tab ${activeTab === "maturity" ? "is-active" : ""}`}
+          onClick={() => setActiveTab("maturity")}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+              event.preventDefault();
+              setActiveTab("surfaces");
+            }
+          }}
+        >
+          <span>02</span>
+          <strong>Root Prop Maturity</strong>
+          <small>Decay curve · buyback crossover · milestones</small>
+        </button>
+      </div>
+
+      {activeTab === "maturity" && maturityProjection && (
+        <section
+          id="panel-maturity"
+          role="tabpanel"
+          aria-labelledby="tab-maturity"
+          className="maturity-tab-panel"
+        >
+          <div id="root-prop-maturity" className="maturity-kpi-grid" aria-label="Root proportion maturity summary">
+            <article>
+              <span>CURRENT ROOT PROPORTION</span>
+              <b>{(maturityProjection.currentRootProportion * 100).toFixed(2)}%</b>
+              <small>{(maturityProjection.currentAlpha / 1_000_000).toFixed(2)}M α issued · root vali {(0.41 * maturityProjection.currentRootProportion * 100).toFixed(2)}%</small>
+            </article>
+            <article>
+              <span>ETA TO {maturityTargetPct.toFixed(1)}% TARGET</span>
+              <b className={maturityProjection.targetEtaDays === 0 ? "is-pos" : ""}>
+                {formatMaturityEta(maturityProjection.targetEtaDays)}
+              </b>
+              <small>
+                {maturityProjection.targetEtaDays === 0
+                  ? `Already at or below ${maturityTargetPct.toFixed(1)}% root_prop`
+                  : `Est. ${projectedCalendarDate(captureIso, maturityProjection.targetEtaDays)}${maturityProjection.recycleDelayDays && maturityProjection.recycleDelayDays >= 1 ? ` · +${Math.round(maturityProjection.recycleDelayDays)}d from recycle` : ""}`}
+              </small>
+            </article>
+            <article>
+              <span>BUYBACK CROSSOVER</span>
+              <b className={maturityProjection.buybackCrossoverDays === 0 ? "is-pos" : ""}>
+                {maturityProjection.buybackCrossoverDays === 0
+                  ? "Active now"
+                  : maturityProjection.buybackCrossoverDays !== null
+                    ? formatMaturityEta(maturityProjection.buybackCrossoverDays)
+                    : "No TAO cap cross"}
+              </b>
+              <small>
+                {maturityProjection.buybackCrossoverRootProp !== null
+                  ? `Cap binds below ${(maturityProjection.buybackCrossoverRootProp * 100).toFixed(1)}% root_prop`
+                  : "Requires positive TAO emission and spot price"}
+              </small>
+            </article>
+            <article>
+              <span>AT {maturityTargetPct.toFixed(1)}% MATURITY</span>
+              <b>{compactTao(maturityProjection.targetChainBuyTaoPerDay)}/d</b>
+              <small>
+                LP drops to {compactTao(maturityProjection.targetLpTaoPerDay)}/d · buyback gain {compactSignedTao(maturityProjection.chainBuyGainAtTarget)}/d
+              </small>
+            </article>
+          </div>
+
+          <section className="model-shell maturity-shell">
+            <div className="model-head">
+              <div>
+                <span className="section-index">M1</span>
+                <h2>Root proportion maturity trajectory</h2>
+                <p>root_prop(t) = (root_tao × 0.18) ÷ (root_tao × 0.18 + α_issuance(t)) · halving-aware daily model</p>
+              </div>
+              <div className="maturity-chart-toggle" role="group" aria-label="Maturity chart view">
+                <button
+                  type="button"
+                  className={maturityChartMode === "root-prop" ? "is-active" : ""}
+                  aria-pressed={maturityChartMode === "root-prop"}
+                  onClick={() => setMaturityChartMode("root-prop")}
+                >
+                  Root Prop %
+                </button>
+                <button
+                  type="button"
+                  className={maturityChartMode === "routing" ? "is-active" : ""}
+                  aria-pressed={maturityChartMode === "routing"}
+                  onClick={() => setMaturityChartMode("routing")}
+                >
+                  LP vs Chain Buy τ/d
+                </button>
+              </div>
+            </div>
+
+            <div className="workspace-grid">
+              <MaturityTrajectoryCanvas
+                projection={maturityProjection}
+                chartMode={maturityChartMode}
+                horizonDays={maturityHorizonDays}
+                minerLiquidationTaoPerDay={minerLiquidationTaoPerDay}
+                scrubIndex={maturityScrubIndex}
+                onScrubIndex={setMaturityScrubIndex}
+              />
+
+              <aside className="control-panel maturity-control-panel">
+                <div className="control-title"><span>MATURITY ASSUMPTIONS</span><b>M1</b></div>
+
+                <label className="range-label">
+                  <span>Target root_prop</span>
+                  <output>{maturityTargetPct.toFixed(1)}%</output>
+                  <input
+                    type="range"
+                    min={5}
+                    max={80}
+                    step={0.1}
+                    value={maturityTargetPct}
+                    onChange={(event) => setMaturityTargetPct(Number(event.target.value))}
+                  />
+                  <span className="range-min">5%</span>
+                  <span className="range-max">80%</span>
+                </label>
+
+                <div className="maturity-presets" role="group" aria-label="Target root proportion presets">
+                  {[50, 25, 15, Number((networkMatureRootProp * 100).toFixed(1)), 10].map((preset) => (
+                    <button
+                      type="button"
+                      key={preset}
+                      className={Math.abs(maturityTargetPct - preset) < 0.05 ? "is-active" : ""}
+                      onClick={() => setMaturityTargetPct(preset)}
+                    >
+                      {preset === Number((networkMatureRootProp * 100).toFixed(1)) ? `${preset}% Mature` : `${preset}%`}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="maturity-control-group">
+                  <span className="maturity-control-label">ISSUANCE REGIME</span>
+                  <div className="maturity-seg-group" role="group" aria-label="Alpha issuance regime">
+                    <button
+                      type="button"
+                      className={maturityRegime === "active" ? "is-active" : ""}
+                      aria-pressed={maturityRegime === "active"}
+                      onClick={() => setMaturityRegime("active")}
+                    >
+                      Live routing
+                    </button>
+                    <button
+                      type="button"
+                      className={maturityRegime === "max-cap" ? "is-active" : ""}
+                      aria-pressed={maturityRegime === "max-cap"}
+                      onClick={() => setMaturityRegime("max-cap")}
+                    >
+                      Max cap
+                    </button>
+                    <button
+                      type="button"
+                      className={maturityRegime === "alpha-out-only" ? "is-active" : ""}
+                      aria-pressed={maturityRegime === "alpha-out-only"}
+                      onClick={() => setMaturityRegime("alpha-out-only")}
+                    >
+                      α_out only
+                    </button>
+                  </div>
+                </div>
+
+                <label className="range-label maturity-compact-slider">
+                  <span>Alpha recycle slot</span>
+                  <output>{(effectiveMaturityRecycle * 100).toFixed(1)}%</output>
+                  <input
+                    type="range"
+                    min={0}
+                    max={33}
+                    step={0.5}
+                    value={Number((effectiveMaturityRecycle * 100).toFixed(1))}
+                    onChange={(event) => setMaturityRecycleOverride(Number(event.target.value))}
+                  />
+                  <span className="range-min">0% (fastest decay)</span>
+                  <span className="range-max">33% cap</span>
+                </label>
+
+                <label className="range-label maturity-compact-slider">
+                  <span>Root stake shift (x)</span>
+                  <output>{maturityRootStakeDeltaPct > 0 ? `+${maturityRootStakeDeltaPct}%` : `${maturityRootStakeDeltaPct}%`}</output>
+                  <input
+                    type="range"
+                    min={-50}
+                    max={100}
+                    step={5}
+                    value={maturityRootStakeDeltaPct}
+                    onChange={(event) => setMaturityRootStakeDeltaPct(Number(event.target.value))}
+                  />
+                  <span className="range-min">−50% root</span>
+                  <span className="range-max">+100% root</span>
+                </label>
+
+                <div className="maturity-control-group">
+                  <span className="maturity-control-label">HORIZON</span>
+                  <div className="maturity-seg-group" role="group" aria-label="Projection horizon">
+                    {[
+                      { label: "1Y", days: 365 },
+                      { label: "2Y", days: 730 },
+                      { label: "3Y", days: 1095 },
+                      { label: "5Y", days: 1825 },
+                    ].map((opt) => (
+                      <button
+                        type="button"
+                        key={opt.days}
+                        className={maturityHorizonDays === opt.days ? "is-active" : ""}
+                        aria-pressed={maturityHorizonDays === opt.days}
+                        onClick={() => {
+                          setMaturityHorizonDays(opt.days);
+                          setMaturityScrubIndex(null);
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="alpha-result maturity-scrub-box">
+                  <span>{scrubbedPoint ? `DAY ${scrubbedPoint.day} · ${projectedCalendarDate(captureIso, scrubbedPoint.day)}` : "DERIVED ROOT STAKE FACTOR"}</span>
+                  {scrubbedPoint ? (
+                    <>
+                      <b>{(scrubbedPoint.rootProportion * 100).toFixed(2)}%</b>
+                      <small>
+                        {(scrubbedPoint.totalAlpha / 1_000_000).toFixed(2)}M α · LP {compactTao(scrubbedPoint.lpTaoPerDay)}/d · Buy {compactTao(scrubbedPoint.chainBuyTaoPerDay)}/d · Root vali {(scrubbedPoint.rootValidatorShare * 100).toFixed(2)}%
+                      </small>
+                    </>
+                  ) : (
+                    <>
+                      <b>{(maturityProjection.effectiveRootStakeWeight / 1_000_000).toFixed(3)}M</b>
+                      <small>
+                        x = root_tao × {DEFAULT_TAO_WEIGHT} (~{(maturityProjection.impliedRootTao / 1_000_000).toFixed(2)}M root τ) · α_out-only ETA: {formatMaturityEta(maturityProjection.alphaOutOnlyTargetEtaDays)}
+                      </small>
+                    </>
+                  )}
+                </div>
+
+                <button className="reset-scenario" type="button" onClick={resetMaturityAssumptions}>
+                  Reset maturity assumptions ↗
+                </button>
+              </aside>
+            </div>
+          </section>
+
+          <section className="maturity-table-card" aria-label="Root proportion maturity milestones">
+            <div className="maturity-table-head">
+              <div>
+                <span>MILESTONE SCHEDULE · SN{selectedSubnet.netuid} {selectedSubnet.name}</span>
+                <h3>Issuance, root validator floor &amp; buyback shift by root_prop milestone</h3>
+              </div>
+              <small>7,200 blocks/day · halving-aware at 10.5M / 15.75M α · burn stays in issuance, recycle slows decay</small>
+            </div>
+            <div className="maturity-table-wrap">
+              <table className="maturity-table">
+                <thead>
+                  <tr>
+                    <th>Milestone</th>
+                    <th>Required α</th>
+                    <th>Remaining α</th>
+                    <th>Projected ETA</th>
+                    <th>α_out-only ETA</th>
+                    <th>Root Vali Floor</th>
+                    <th>LP Ceiling / Day</th>
+                    <th>Chain Buy / Day</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {maturityProjection.milestones.map((milestone) => (
+                    <tr key={milestone.label} className={milestone.reached ? "is-reached" : ""}>
+                      <td><strong>{milestone.label}</strong></td>
+                      <td>{(milestone.targetAlpha / 1_000_000).toFixed(2)}M α</td>
+                      <td>{milestone.remainingAlpha <= 0 ? "0 α" : `${(milestone.remainingAlpha / 1_000_000).toFixed(2)}M α`}</td>
+                      <td>
+                        <strong>{formatMaturityEta(milestone.etaDays)}</strong>
+                        {!milestone.reached && milestone.etaDays !== null && (
+                          <em>{projectedCalendarDate(captureIso, milestone.etaDays)}</em>
+                        )}
+                      </td>
+                      <td>{formatMaturityEta(milestone.alphaOutOnlyEtaDays)}</td>
+                      <td>{(milestone.rootValidatorShare * 100).toFixed(2)}%</td>
+                      <td>{compactTao(milestone.lpCeilingTaoPerDay)}</td>
+                      <td>{compactTao(milestone.chainBuyTaoPerDay)}</td>
+                      <td>
+                        <span className={`milestone-pill ${milestone.reached ? "is-reached" : milestone.etaDays !== null ? "is-projected" : ""}`}>
+                          {milestone.reached ? "REACHED" : milestone.etaDays !== null ? "PROJECTED" : "> 10 YR"}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="maturity-cohort-card" aria-label="Youngest maturing subnets in network">
+            <div className="maturity-table-head">
+              <div>
+                <span>YOUNGEST SLOTS IN LOADED NETWORK</span>
+                <h3>Click a young subnet to inspect its root_prop maturity curve</h3>
+              </div>
+              <small>Sorted by highest root_prop · Finney mature 25th-pct baseline {(networkMatureRootProp * 100).toFixed(1)}%</small>
+            </div>
+            <div className="maturity-cohort-grid">
+              {youngestCohortRows.map(({ subnet, targetEtaDays }) => (
+                <button
+                  type="button"
+                  key={subnet.netuid}
+                  className={`cohort-chip ${subnet.netuid === selectedSubnet.netuid ? "is-selected" : ""}`}
+                  onClick={() => selectSubnet(subnet.netuid)}
+                >
+                  <span>SN{subnet.netuid} · {subnet.name}</span>
+                  <b>{(subnet.rootProportion * 100).toFixed(1)}% root_prop</b>
+                  <small>{(subnet.totalAlpha / 1_000_000).toFixed(2)}M α · ETA {formatMaturityEta(targetEtaDays)}</small>
+                </button>
+              ))}
+            </div>
+          </section>
+        </section>
+      )}
+
+      {activeTab === "surfaces" && (
+        <div id="panel-surfaces" role="tabpanel" aria-labelledby="tab-surfaces">
 
       <section className="selector-band is-secondary-selector" aria-label="Network theta gate visualization">
         <div>
@@ -1398,6 +2219,8 @@ export default function Home() {
           </article>
         </div>
       </section>
+        </div>
+      )}
 
       <section className="provenance">
         <div>

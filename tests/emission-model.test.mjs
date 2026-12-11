@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  alphaForRootProportion,
   applyAlphaPriceScenario,
   buildEmissionWeightPreset,
   calculateEmissionRouting,
@@ -11,10 +12,14 @@ import {
   calculateRootBaselineShare,
   calculateTaoShare,
   DEFAULT_EMISSION_WEIGHTS,
+  deriveMatureRootProportion,
+  deriveNetworkRootStakeWeight,
   deriveRankGateBar,
   estimateLpCeilingAndMaturity,
   getEmissionWeightBounds,
+  projectRootPropMaturity,
   resolveMinerShare,
+  rootProportionForAlpha,
   setEmissionWeightSlot,
   solveBurnForShare,
   validateEmissionWeights,
@@ -342,4 +347,76 @@ test("LP ceiling helper flags young-slot disadvantage and estimates mature chain
   const mature = estimateLpCeilingAndMaturity(455.52 / 7200, 0.10566725, 0.133122242, 1);
   assert.equal(mature.isYoungSlot, false);
   assert.ok(Math.abs(mature.maxLpTaoPerDay - 101.28) < 0.05);
+});
+
+test("root prop maturity projection models decay, buyback crossover, regime ordering, recycle drag, and root-stake sensitivity", () => {
+  const x = deriveNetworkRootStakeWeight(SUBNETS);
+  const matureRp = deriveMatureRootProportion(SUBNETS);
+  assert.ok(Math.abs(x - 1_013_100) < 2_000);
+  assert.ok(matureRp > 0.12 && matureRp < 0.15);
+  assert.ok(Math.abs(rootProportionForAlpha(alphaForRootProportion(0.25, x), x) - 0.25) < 1e-12);
+
+  // Young subnet (SN35-like): 79.54% root_prop, 260.6k alpha, 123.72 TAO/day at 0.0283 spot.
+  const baseParams = {
+    currentAlpha: 260_600,
+    currentRootProportion: 0.7954,
+    rootStakeWeight: x,
+    taoPerBlock: 123.72 / 7200,
+    spotPrice: 0.0283,
+    minerShare: 0.41,
+    minerBurn: 0,
+    recycleShare: 0,
+    targetRootProportion: 0.133,
+    matureReferenceRootProportion: 0.133,
+    horizonDays: 1095,
+  };
+
+  const active = projectRootPropMaturity({ ...baseParams, regime: "active" });
+  const maxCap = projectRootPropMaturity({ ...baseParams, regime: "max-cap" });
+  const alphaOut = projectRootPropMaturity({ ...baseParams, regime: "alpha-out-only" });
+
+  // Buyback crossover threshold is tao_in / spot = (123.72/7200) / 0.0283 ≈ 60.7% root_prop.
+  assert.ok(active.buybackCrossoverRootProp > 0.60 && active.buybackCrossoverRootProp < 0.62);
+  assert.ok(active.buybackCrossoverDays !== null && active.buybackCrossoverDays > 0);
+  assert.equal(active.currentChainBuyTaoPerDay, 0);
+  assert.ok(active.targetChainBuyTaoPerDay > 90);
+  assert.ok(active.targetLpTaoPerDay < active.currentLpTaoPerDay);
+
+  // Fastest maturity: max-cap <= active < alpha-out-only.
+  assert.ok(maxCap.targetEtaDays !== null && active.targetEtaDays !== null && alphaOut.targetEtaDays !== null);
+  assert.ok(maxCap.targetEtaDays <= active.targetEtaDays);
+  assert.ok(active.targetEtaDays < alphaOut.targetEtaDays);
+
+  // Monotonic decay of root_prop and growth of totalAlpha across the projected curve.
+  for (let i = 1; i < active.series.length; i++) {
+    assert.ok(active.series[i].totalAlpha >= active.series[i - 1].totalAlpha);
+    assert.ok(active.series[i].rootProportion <= active.series[i - 1].rootProportion);
+  }
+
+  // Recycling slows alpha_issuance growth and increases maturity ETA.
+  const recycled = projectRootPropMaturity({ ...baseParams, regime: "active", recycleShare: 0.33 });
+  assert.ok(recycled.targetEtaDays > active.targetEtaDays);
+  assert.ok(recycled.recycleDelayDays > 50);
+
+  // Lower root stake accelerates maturity; higher root stake delays it.
+  const lowerRoot = projectRootPropMaturity({ ...baseParams, regime: "active", rootStakeMultiplier: 0.5 });
+  const higherRoot = projectRootPropMaturity({ ...baseParams, regime: "active", rootStakeMultiplier: 1.5 });
+  assert.ok(lowerRoot.targetEtaDays < active.targetEtaDays);
+  assert.ok(higherRoot.targetEtaDays > active.targetEtaDays);
+
+  // Mature subnet (SN51): already reached 13.3% target and buybacks already active.
+  const sn51 = SUBNETS.find((subnet) => subnet.netuid === 51);
+  const matureProj = projectRootPropMaturity({
+    currentAlpha: sn51.totalAlpha,
+    currentRootProportion: sn51.rootProportion,
+    rootStakeWeight: x,
+    taoPerBlock: 455.52 / 7200,
+    spotPrice: sn51.spotPrice,
+    minerShare: sn51.minerShare,
+    minerBurn: sn51.minerBurned,
+    targetRootProportion: 0.135,
+    matureReferenceRootProportion: 0.135,
+  });
+  assert.equal(matureProj.targetEtaDays, 0);
+  assert.equal(matureProj.buybackCrossoverDays, 0);
 });

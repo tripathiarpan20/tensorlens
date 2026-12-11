@@ -599,3 +599,466 @@ export function deriveRankGateBar(
     .sort((a, b) => b - a);
   return positiveShares[Math.min(rank, positiveShares.length) - 1] ?? 0;
 }
+
+export const DEFAULT_ROOT_STAKE_WEIGHT = 1_013_100;
+export const DEFAULT_MATURE_ROOT_PROPORTION = 0.133;
+export const DEFAULT_TAO_WEIGHT = 0.18;
+export const MAX_ALPHA_SUPPLY = 21_000_000;
+
+export type MaturityRegime = "active" | "max-cap" | "alpha-out-only";
+
+export type RootPropProjectionPoint = {
+  day: number;
+  totalAlpha: number;
+  rootProportion: number;
+  alphaOutPerDay: number;
+  alphaInPerDay: number;
+  lpTaoPerDay: number;
+  chainBuyTaoPerDay: number;
+  netBuyTaoPerDay: number;
+  rootValidatorShare: number;
+};
+
+export type RootPropMilestone = {
+  label: string;
+  targetRootProportion: number;
+  targetAlpha: number;
+  remainingAlpha: number;
+  reached: boolean;
+  etaDays: number | null;
+  alphaOutOnlyEtaDays: number | null;
+  rootValidatorShare: number;
+  lpCeilingTaoPerDay: number;
+  chainBuyTaoPerDay: number;
+  netBuyTaoPerDay: number;
+};
+
+export type RootPropMaturityProjection = {
+  baseRootStakeWeight: number;
+  effectiveRootStakeWeight: number;
+  impliedRootTao: number;
+  currentRootProportion: number;
+  currentAlpha: number;
+  targetRootProportion: number;
+  targetAlpha: number;
+  remainingAlphaToTarget: number;
+  targetEtaDays: number | null;
+  alphaOutOnlyTargetEtaDays: number | null;
+  noRecycleTargetEtaDays: number | null;
+  recycleDelayDays: number | null;
+  buybackCrossoverRootProp: number | null;
+  buybackCrossoverDays: number | null;
+  netPositiveDays: number | null;
+  currentLpTaoPerDay: number;
+  currentChainBuyTaoPerDay: number;
+  currentNetBuyTaoPerDay: number;
+  targetLpTaoPerDay: number;
+  targetChainBuyTaoPerDay: number;
+  targetNetBuyTaoPerDay: number;
+  chainBuyGainAtTarget: number;
+  series: RootPropProjectionPoint[];
+  alphaOutOnlySeries: RootPropProjectionPoint[];
+  milestones: RootPropMilestone[];
+};
+
+export function deriveNetworkRootStakeWeight(
+  subnets: Pick<SubnetPoint, "totalAlpha" | "rootProportion">[],
+  fallback = DEFAULT_ROOT_STAKE_WEIGHT,
+) {
+  const samples = subnets
+    .filter((subnet) => subnet.totalAlpha > 0 && subnet.rootProportion > 0.01 && subnet.rootProportion < 0.99)
+    .map((subnet) => (subnet.totalAlpha * subnet.rootProportion) / (1 - subnet.rootProportion))
+    .filter((value) => Number.isFinite(value) && value > 0)
+    .sort((a, b) => a - b);
+  if (!samples.length) return fallback;
+  const mid = Math.floor(samples.length / 2);
+  return samples.length % 2 === 1 ? samples[mid] : (samples[mid - 1] + samples[mid]) / 2;
+}
+
+export function deriveMatureRootProportion(
+  subnets: Pick<SubnetPoint, "totalAlpha" | "rootProportion">[],
+  fallback = DEFAULT_MATURE_ROOT_PROPORTION,
+) {
+  const matureSamples = subnets
+    .filter((subnet) => subnet.totalAlpha >= 1_000_000 && subnet.rootProportion > 0 && subnet.rootProportion < 1)
+    .map((subnet) => subnet.rootProportion)
+    .sort((a, b) => a - b);
+  if (!matureSamples.length) return fallback;
+  const idx = Math.floor((matureSamples.length - 1) * 0.25);
+  return matureSamples[idx];
+}
+
+export function alphaForRootProportion(rootProportion: number, rootStakeWeight: number) {
+  const safeX = Math.max(1, Number.isFinite(rootStakeWeight) ? rootStakeWeight : DEFAULT_ROOT_STAKE_WEIGHT);
+  if (rootProportion <= 0) return Infinity;
+  if (rootProportion >= 1) return 0;
+  return (safeX * (1 - rootProportion)) / rootProportion;
+}
+
+export function rootProportionForAlpha(totalAlpha: number, rootStakeWeight: number) {
+  const safeX = Math.max(1, Number.isFinite(rootStakeWeight) ? rootStakeWeight : DEFAULT_ROOT_STAKE_WEIGHT);
+  const safeAlpha = Math.max(0, Number.isFinite(totalAlpha) ? totalAlpha : 0);
+  return safeX / (safeX + safeAlpha);
+}
+
+function evaluateMaturityState(
+  alpha: number,
+  effectiveX: number,
+  taoPerBlock: number,
+  spotPrice: number,
+  minerShare: number,
+  minerBurn: number,
+  recycle: number,
+  regime: MaturityRegime,
+  blocksPerDay: number,
+) {
+  const clampedAlpha = Math.min(MAX_ALPHA_SUPPLY, Math.max(0, alpha));
+  const rate = clampedAlpha >= MAX_ALPHA_SUPPLY ? 0 : alphaEmissionRate(clampedAlpha);
+  const rp = effectiveX / (effectiveX + clampedAlpha);
+  const alphaOutPerBlock = rate * (1 - recycle);
+  const routing = calculateEmissionRouting(taoPerBlock, spotPrice, rp, rate);
+  const alphaInPerBlock = regime === "alpha-out-only"
+    ? 0
+    : regime === "max-cap"
+      ? rp * rate
+      : routing.alphaIn;
+  const minerLiq = calculateMinerLiquidation(rate, minerShare, minerBurn, spotPrice);
+  const lpTaoPerDay = regime === "alpha-out-only" && taoPerBlock <= 0 ? 0 : routing.liquidityTao * blocksPerDay;
+  const chainBuyTaoPerDay = routing.chainBuyTao * blocksPerDay;
+  const netBuyTaoPerDay = (routing.chainBuyTao - minerLiq.minerTao) * blocksPerDay;
+
+  return {
+    rate,
+    rp,
+    alphaOutPerBlock,
+    alphaInPerBlock,
+    totalDeltaPerDay: (alphaOutPerBlock + alphaInPerBlock) * blocksPerDay,
+    lpTaoPerDay,
+    chainBuyTaoPerDay,
+    netBuyTaoPerDay,
+    rootValidatorShare: calculateRootBaselineShare(rp),
+  };
+}
+
+function simulateMaturityTrajectory(params: {
+  startAlpha: number;
+  effectiveX: number;
+  taoPerBlock: number;
+  spotPrice: number;
+  minerShare: number;
+  minerBurn: number;
+  recycle: number;
+  regime: MaturityRegime;
+  blocksPerDay: number;
+  horizonDays: number;
+  maxSimulationDays: number;
+  watchTargets: number[];
+}) {
+  const {
+    startAlpha,
+    effectiveX,
+    taoPerBlock,
+    spotPrice,
+    minerShare,
+    minerBurn,
+    recycle,
+    regime,
+    blocksPerDay,
+    horizonDays,
+    maxSimulationDays,
+    watchTargets,
+  } = params;
+
+  const series: RootPropProjectionPoint[] = [];
+  const sampleStride = Math.max(1, Math.floor(horizonDays / 180));
+  const targetCrossings = new Map<number, number | null>(
+    watchTargets.map((target) => [target, null]),
+  );
+  let buybackCrossoverDays: number | null = null;
+  let netPositiveDays: number | null = null;
+
+  let alpha = Math.max(0, startAlpha);
+  let prevState = evaluateMaturityState(
+    alpha,
+    effectiveX,
+    taoPerBlock,
+    spotPrice,
+    minerShare,
+    minerBurn,
+    recycle,
+    regime,
+    blocksPerDay,
+  );
+
+  for (const target of watchTargets) {
+    if (prevState.rp <= target + 1e-6) targetCrossings.set(target, 0);
+  }
+  if (prevState.chainBuyTaoPerDay > 1e-6) buybackCrossoverDays = 0;
+  if (prevState.netBuyTaoPerDay > 1e-6) netPositiveDays = 0;
+
+  const pushPoint = (day: number, currentAlpha: number, state: ReturnType<typeof evaluateMaturityState>) => {
+    series.push({
+      day,
+      totalAlpha: currentAlpha,
+      rootProportion: state.rp,
+      alphaOutPerDay: state.alphaOutPerBlock * blocksPerDay,
+      alphaInPerDay: state.alphaInPerBlock * blocksPerDay,
+      lpTaoPerDay: state.lpTaoPerDay,
+      chainBuyTaoPerDay: state.chainBuyTaoPerDay,
+      netBuyTaoPerDay: state.netBuyTaoPerDay,
+      rootValidatorShare: state.rootValidatorShare,
+    });
+  };
+
+  pushPoint(0, alpha, prevState);
+
+  for (let day = 1; day <= maxSimulationDays; day++) {
+    const midAlpha = Math.min(MAX_ALPHA_SUPPLY, alpha + prevState.totalDeltaPerDay * 0.5);
+    const midState = evaluateMaturityState(
+      midAlpha,
+      effectiveX,
+      taoPerBlock,
+      spotPrice,
+      minerShare,
+      minerBurn,
+      recycle,
+      regime,
+      blocksPerDay,
+    );
+    const nextAlpha = Math.min(MAX_ALPHA_SUPPLY, alpha + midState.totalDeltaPerDay);
+    const nextState = evaluateMaturityState(
+      nextAlpha,
+      effectiveX,
+      taoPerBlock,
+      spotPrice,
+      minerShare,
+      minerBurn,
+      recycle,
+      regime,
+      blocksPerDay,
+    );
+
+    for (const target of watchTargets) {
+      if (targetCrossings.get(target) === null && nextState.rp <= target + 1e-6) {
+        const span = prevState.rp - nextState.rp;
+        const frac = span > 1e-12 ? clamp((prevState.rp - target) / span, 0, 1) : 1;
+        targetCrossings.set(target, day - 1 + frac);
+      }
+    }
+    if (buybackCrossoverDays === null && nextState.chainBuyTaoPerDay > 1e-6) {
+      const span = nextState.chainBuyTaoPerDay - prevState.chainBuyTaoPerDay;
+      const frac = span > 1e-12 ? clamp((0 - prevState.chainBuyTaoPerDay) / span, 0, 1) : 1;
+      buybackCrossoverDays = day - 1 + frac;
+    }
+    if (netPositiveDays === null && nextState.netBuyTaoPerDay > 1e-6) {
+      const span = nextState.netBuyTaoPerDay - prevState.netBuyTaoPerDay;
+      const frac = span > 1e-12 ? clamp((0 - prevState.netBuyTaoPerDay) / span, 0, 1) : 1;
+      netPositiveDays = day - 1 + frac;
+    }
+
+    alpha = nextAlpha;
+    prevState = nextState;
+
+    if (day <= horizonDays && (day % sampleStride === 0 || day === horizonDays)) {
+      pushPoint(day, alpha, prevState);
+    }
+
+    const allResolved = day >= horizonDays
+      && [...targetCrossings.values()].every((value) => value !== null)
+      && (taoPerBlock <= 0 || buybackCrossoverDays !== null);
+    if (allResolved || nextAlpha >= MAX_ALPHA_SUPPLY) break;
+  }
+
+  return {
+    series,
+    targetCrossings,
+    buybackCrossoverDays,
+    netPositiveDays,
+  };
+}
+
+export function projectRootPropMaturity(params: {
+  currentAlpha: number;
+  currentRootProportion: number;
+  rootStakeWeight: number;
+  rootStakeMultiplier?: number;
+  taoPerBlock: number;
+  spotPrice: number;
+  minerShare: number;
+  minerBurn: number;
+  recycleShare?: number;
+  regime?: MaturityRegime;
+  targetRootProportion?: number;
+  matureReferenceRootProportion?: number;
+  horizonDays?: number;
+  blocksPerDay?: number;
+  taoWeight?: number;
+}): RootPropMaturityProjection {
+  const blocksPerDay = params.blocksPerDay ?? 7200;
+  const horizonDays = Math.max(30, Math.min(3650, Math.round(params.horizonDays ?? 1095)));
+  const maxSimulationDays = Math.max(horizonDays, 3650);
+  const currentAlpha = Math.max(0, Number.isFinite(params.currentAlpha) ? params.currentAlpha : 0);
+  const safeRootProp = clamp(
+    Number.isFinite(params.currentRootProportion) ? params.currentRootProportion : 1,
+    0,
+    1,
+  );
+  const baseRootStakeWeight = currentAlpha > 0 && safeRootProp > 0.001 && safeRootProp < 0.999
+    ? (currentAlpha * safeRootProp) / (1 - safeRootProp)
+    : Math.max(1, Number.isFinite(params.rootStakeWeight) ? params.rootStakeWeight : DEFAULT_ROOT_STAKE_WEIGHT);
+  const rootStakeMultiplier = clamp(params.rootStakeMultiplier ?? 1, 0.25, 3);
+  const effectiveRootStakeWeight = baseRootStakeWeight * rootStakeMultiplier;
+  const taoWeight = params.taoWeight ?? DEFAULT_TAO_WEIGHT;
+  const impliedRootTao = effectiveRootStakeWeight / Math.max(taoWeight, 1e-6);
+
+  const safeTaoPerBlock = Math.max(0, Number.isFinite(params.taoPerBlock) ? params.taoPerBlock : 0);
+  const safeSpotPrice = Math.max(0, Number.isFinite(params.spotPrice) ? params.spotPrice : 0);
+  const safeMinerShare = resolveMinerShare(params.minerShare, MINER_FRACTION);
+  const safeMinerBurn = clamp(Number.isFinite(params.minerBurn) ? params.minerBurn : 0, 0, 1);
+  const recycle = clamp(params.recycleShare ?? 0, 0, EMISSION_WEIGHT_LIMITS.maxBurnRecycle);
+  const regime: MaturityRegime = params.regime ?? "active";
+  const matureRef = clamp(params.matureReferenceRootProportion ?? DEFAULT_MATURE_ROOT_PROPORTION, 0.05, 0.8);
+  const targetRootProportion = clamp(params.targetRootProportion ?? matureRef, 0.05, 0.85);
+
+  const milestoneTargets = [0.75, 0.5, 0.35, 0.25, 0.15, matureRef, 0.1, targetRootProportion]
+    .filter((value, index, list) => list.findIndex((other) => Math.abs(other - value) < 0.004) === index)
+    .sort((a, b) => b - a);
+  const watchTargets = [...milestoneTargets];
+  if (!watchTargets.includes(targetRootProportion)) watchTargets.push(targetRootProportion);
+
+  const primary = simulateMaturityTrajectory({
+    startAlpha: currentAlpha,
+    effectiveX: effectiveRootStakeWeight,
+    taoPerBlock: safeTaoPerBlock,
+    spotPrice: safeSpotPrice,
+    minerShare: safeMinerShare,
+    minerBurn: safeMinerBurn,
+    recycle,
+    regime,
+    blocksPerDay,
+    horizonDays,
+    maxSimulationDays,
+    watchTargets,
+  });
+
+  const alphaOutOnly = simulateMaturityTrajectory({
+    startAlpha: currentAlpha,
+    effectiveX: effectiveRootStakeWeight,
+    taoPerBlock: safeTaoPerBlock,
+    spotPrice: safeSpotPrice,
+    minerShare: safeMinerShare,
+    minerBurn: safeMinerBurn,
+    recycle,
+    regime: "alpha-out-only",
+    blocksPerDay,
+    horizonDays,
+    maxSimulationDays,
+    watchTargets,
+  });
+
+  const noRecycleTargetEtaDays = recycle > 1e-5
+    ? simulateMaturityTrajectory({
+      startAlpha: currentAlpha,
+      effectiveX: effectiveRootStakeWeight,
+      taoPerBlock: safeTaoPerBlock,
+      spotPrice: safeSpotPrice,
+      minerShare: safeMinerShare,
+      minerBurn: safeMinerBurn,
+      recycle: 0,
+      regime,
+      blocksPerDay,
+      horizonDays: 30,
+      maxSimulationDays,
+      watchTargets: [targetRootProportion],
+    }).targetCrossings.get(targetRootProportion) ?? null
+    : primary.targetCrossings.get(targetRootProportion) ?? null;
+
+  const currentRootProportion = rootProportionForAlpha(currentAlpha, effectiveRootStakeWeight);
+  const targetAlpha = alphaForRootProportion(targetRootProportion, effectiveRootStakeWeight);
+  const remainingAlphaToTarget = Math.max(0, targetAlpha - currentAlpha);
+  const targetEtaDays = primary.targetCrossings.get(targetRootProportion) ?? null;
+  const alphaOutOnlyTargetEtaDays = alphaOutOnly.targetCrossings.get(targetRootProportion) ?? null;
+  const recycleDelayDays = targetEtaDays !== null && noRecycleTargetEtaDays !== null
+    ? Math.max(0, targetEtaDays - noRecycleTargetEtaDays)
+    : null;
+
+  const currentAlphaRate = alphaEmissionRate(currentAlpha);
+  const buybackCrossoverRootProp = safeTaoPerBlock > 0 && safeSpotPrice > 0 && currentAlphaRate > 0
+    ? clamp(safeTaoPerBlock / (safeSpotPrice * currentAlphaRate), 0, 1)
+    : null;
+
+  const currentState = primary.series[0];
+  const targetAlphaAtRp = Math.max(currentAlpha, targetAlpha);
+  const targetState = evaluateMaturityState(
+    targetAlphaAtRp,
+    effectiveRootStakeWeight,
+    safeTaoPerBlock,
+    safeSpotPrice,
+    safeMinerShare,
+    safeMinerBurn,
+    recycle,
+    regime,
+    blocksPerDay,
+  );
+
+  const milestones: RootPropMilestone[] = milestoneTargets.map((rp) => {
+    const reqAlpha = alphaForRootProportion(rp, effectiveRootStakeWeight);
+    const remAlpha = Math.max(0, reqAlpha - currentAlpha);
+    const reached = currentRootProportion <= rp + 1e-4 || remAlpha <= 0;
+    const stateAtMilestone = evaluateMaturityState(
+      Math.max(currentAlpha, reqAlpha),
+      effectiveRootStakeWeight,
+      safeTaoPerBlock,
+      safeSpotPrice,
+      safeMinerShare,
+      safeMinerBurn,
+      recycle,
+      regime,
+      blocksPerDay,
+    );
+    const isMatureRef = Math.abs(rp - matureRef) < 0.004;
+    const isCustomTarget = Math.abs(rp - targetRootProportion) < 0.004 && !isMatureRef;
+    const pct = `${(rp * 100).toFixed(rp < 0.145 ? 1 : 0)}%`;
+    return {
+      label: isMatureRef ? `${pct} · Mature` : isCustomTarget ? `${pct} · Target` : pct,
+      targetRootProportion: rp,
+      targetAlpha: reqAlpha,
+      remainingAlpha: remAlpha,
+      reached,
+      etaDays: reached ? 0 : primary.targetCrossings.get(rp) ?? null,
+      alphaOutOnlyEtaDays: reached ? 0 : alphaOutOnly.targetCrossings.get(rp) ?? null,
+      rootValidatorShare: calculateRootBaselineShare(rp),
+      lpCeilingTaoPerDay: stateAtMilestone.rate * rp * safeSpotPrice * blocksPerDay,
+      chainBuyTaoPerDay: stateAtMilestone.chainBuyTaoPerDay,
+      netBuyTaoPerDay: stateAtMilestone.netBuyTaoPerDay,
+    };
+  });
+
+  return {
+    baseRootStakeWeight,
+    effectiveRootStakeWeight,
+    impliedRootTao,
+    currentRootProportion,
+    currentAlpha,
+    targetRootProportion,
+    targetAlpha,
+    remainingAlphaToTarget,
+    targetEtaDays,
+    alphaOutOnlyTargetEtaDays,
+    noRecycleTargetEtaDays,
+    recycleDelayDays,
+    buybackCrossoverRootProp,
+    buybackCrossoverDays: primary.buybackCrossoverDays,
+    netPositiveDays: primary.netPositiveDays,
+    currentLpTaoPerDay: currentState.lpTaoPerDay,
+    currentChainBuyTaoPerDay: currentState.chainBuyTaoPerDay,
+    currentNetBuyTaoPerDay: currentState.netBuyTaoPerDay,
+    targetLpTaoPerDay: targetState.lpTaoPerDay,
+    targetChainBuyTaoPerDay: targetState.chainBuyTaoPerDay,
+    targetNetBuyTaoPerDay: targetState.netBuyTaoPerDay,
+    chainBuyGainAtTarget: Math.max(0, targetState.chainBuyTaoPerDay - currentState.chainBuyTaoPerDay),
+    series: primary.series,
+    alphaOutOnlySeries: alphaOutOnly.series,
+    milestones,
+  };
+}
