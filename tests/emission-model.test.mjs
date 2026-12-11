@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  alphaForRootProportion,
   applyAlphaPriceScenario,
   buildEmissionWeightPreset,
+  buildSimulationNetwork,
   calculateEmissionRouting,
   calculateEmissionSplitBreakdown,
   calculateGrossAllocationGapUsd,
@@ -11,9 +13,15 @@ import {
   calculateRootBaselineShare,
   calculateTaoShare,
   DEFAULT_EMISSION_WEIGHTS,
+  deriveMatureRootProportion,
+  deriveNetworkRootStakeWeight,
   deriveRankGateBar,
+  estimateDaysToTargetAlpha,
   estimateLpCeilingAndMaturity,
+  estimateSubnetMaturityPeriod,
   getEmissionWeightBounds,
+  getSubnetEmissionStatus,
+  isSubnetEmissionsDisabled,
   resolveMinerShare,
   setEmissionWeightSlot,
   solveBurnForShare,
@@ -342,4 +350,121 @@ test("LP ceiling helper flags young-slot disadvantage and estimates mature chain
   const mature = estimateLpCeilingAndMaturity(455.52 / 7200, 0.10566725, 0.133122242, 1);
   assert.equal(mature.isYoungSlot, false);
   assert.ok(Math.abs(mature.maxLpTaoPerDay - 101.28) < 0.05);
+});
+
+test("TaoStats snapshot captures startup/inactive and emission-disabled subnets without distorting eligible network or gate", () => {
+  const I96F32 = 2 ** 32;
+  const snapshot = buildLiveSnapshot({
+    subnet: {
+      data: [
+        { netuid: 1, block_number: 500_000, timestamp: "2026-12-10T09:00:00Z", registration_block_number: 100_000, incentive_burn: "0", miner_share: "0.41" },
+        { netuid: 2, block_number: 500_000, timestamp: "2026-12-10T09:00:00Z", registration_block_number: 200_000, incentive_burn: "0", miner_share: "0.41" },
+        { netuid: 109, block_number: 500_000, timestamp: "2026-12-10T09:00:00Z", registration_block_number: 450_000, incentive_burn: "0", miner_share: null },
+      ],
+    },
+    pool: {
+      data: [
+        { netuid: 1, block_number: 500_001, timestamp: "2026-12-10T09:00:12Z", price: "0.05", root_prop: "0.14", total_alpha: "6200000000000000", tao_in_pool: "20000000000000", startup_mode: false, subnet_emission_enabled: true },
+        { netuid: 2, block_number: 500_001, timestamp: "2026-12-10T09:00:12Z", price: "0.02", root_prop: "0.50", total_alpha: "1013100000000000", tao_in_pool: "5000000000000", startup_mode: false, subnet_emission_enabled: false },
+        { netuid: 109, block_number: 500_001, timestamp: "2026-12-10T09:00:12Z", price: "0.01", root_prop: "0.95", total_alpha: "53321000000000", tao_in_pool: "100000000000", startup_mode: true, subnet_emission_enabled: false },
+      ],
+    },
+    pruning: {
+      data: [
+        { netuid: 1, block_number: 500_002, timestamp: "2026-12-10T09:00:24Z", moving_price: String(Math.round(0.05 * I96F32)), is_immune: false, immunity_blocks_remaining: 0 },
+        { netuid: 2, block_number: 500_002, timestamp: "2026-12-10T09:00:24Z", moving_price: String(Math.round(0.02 * I96F32)), is_immune: false, immunity_blocks_remaining: 0 },
+        { netuid: 109, block_number: 500_002, timestamp: "2026-12-10T09:00:24Z", moving_price: "0", is_immune: true, immunity_blocks_remaining: 382_000 },
+      ],
+    },
+    price: { data: [{ price: "150.7", created_at: "2026-12-10T09:00:00Z" }] },
+  });
+
+  // Eligible subnets include SN1 (enabled) and SN2 (active but emissions disabled), excluding SN109 (startup).
+  assert.equal(snapshot.subnets.length, 2);
+  assert.equal(snapshot.subnets[0].emissionEnabled, true);
+  assert.equal(snapshot.subnets[1].emissionEnabled, false);
+  assert.equal(getSubnetEmissionStatus(snapshot.subnets[1]), "emissions-disabled");
+  assert.equal(isSubnetEmissionsDisabled(snapshot.subnets[1]), true);
+
+  // SN109 startup subnet is captured separately in inactiveSubnets with lifecycle & immunity metadata.
+  assert.equal(snapshot.inactiveSubnets?.length, 1);
+  const startup = snapshot.inactiveSubnets[0];
+  assert.equal(startup.netuid, 109);
+  assert.equal(startup.emissionEnabled, false);
+  assert.equal(startup.emissionEligible, false);
+  assert.equal(startup.startupMode, true);
+  assert.equal(startup.registrationBlockNumber, 450_000);
+  assert.equal(startup.isImmune, true);
+  assert.equal(startup.immunityBlocksRemaining, 382_000);
+  assert.equal(getSubnetEmissionStatus(startup), "startup");
+
+  // Gate bar is derived strictly from eligible subnets, and disabled subnets receive 0 TAO share.
+  assert.equal(snapshot.gateBar, deriveRankGateBar(snapshot.subnets, 48));
+  assert.equal(calculateTaoShare(snapshot.subnets, snapshot.gateBar, 3, 2, 0), 0);
+  assert.equal(calculateTaoShare(snapshot.subnets, snapshot.gateBar, 3, 109, 0), 0);
+
+  // Simulating emissions enabled produces positive share without mutating base snapshot or gate.
+  const simDisabled = buildSimulationNetwork(snapshot.subnets, snapshot.subnets[1], true);
+  assert.equal(simDisabled.usedSpotAsEmaProxy, false);
+  assert.ok(calculateTaoShare(simDisabled.subnets, snapshot.gateBar, 3, 2, 0) > 0);
+  assert.equal(snapshot.subnets[1].emissionEnabled, false);
+
+  const simStartup = buildSimulationNetwork(snapshot.subnets, startup, true);
+  assert.equal(simStartup.usedSpotAsEmaProxy, true);
+  assert.ok(calculateTaoShare(simStartup.subnets, snapshot.gateBar, 3, 109, 0) > 0);
+});
+
+test("network root stake weight and subnet maturity period model alpha issuance decay accurately", () => {
+  const x = deriveNetworkRootStakeWeight(SUBNETS);
+  assert.ok(Math.abs(x - 1_013_100) < 2_000, `expected Finney x near 1.0131M, got ${x}`);
+  const matureRp = deriveMatureRootProportion(SUBNETS);
+  assert.ok(matureRp > 0.12 && matureRp < 0.15, `expected mature root_prop near 13.3%, got ${matureRp}`);
+
+  // Brand-new startup subnet (0 alpha, 100% root_prop): alpha_out only to 50% (1.0131M alpha) = 1,013,100 / 7,200 ≈ 140.7d.
+  const brandNew = {
+    ...point(140, 0, 0),
+    totalAlpha: 0,
+    rootProportion: 1,
+    emissionEnabled: false,
+    emissionEligible: false,
+    startupMode: true,
+    registrationBlockNumber: 9_600_000,
+    isImmune: true,
+    immunityBlocksRemaining: 341_117,
+  };
+  const maturity = estimateSubnetMaturityPeriod(brandNew, x, {
+    matureRootProportion: 0.133,
+    currentBlock: 9_690_883,
+  });
+  assert.equal(maturity.status, "startup");
+  assert.equal(maturity.isMature, false);
+  assert.equal(maturity.maturityProgress, 0);
+  assert.ok(maturity.ageBlocks === 90_883);
+  assert.ok(maturity.isImmune === true);
+  assert.ok(maturity.immunityDaysRemaining > 47 && maturity.immunityDaysRemaining < 48);
+
+  const fiftyMilestone = maturity.milestones.find((m) => Math.abs(m.rootProportion - 0.5) < 1e-6);
+  assert.ok(fiftyMilestone);
+  assert.equal(fiftyMilestone.reached, false);
+  assert.ok(Math.abs(fiftyMilestone.daysDisabled - x / 7200) < 0.5);
+  assert.ok(fiftyMilestone.daysMaxInjection < fiftyMilestone.daysDisabled);
+
+  // Recycling slows alpha issuance and extends maturity time.
+  const noRecycle = estimateDaysToTargetAlpha(0, alphaForRootProportion(0.25, x), {
+    mode: "disabled",
+    rootStakeWeight: x,
+    recycleShare: 0,
+  });
+  const withRecycle = estimateDaysToTargetAlpha(0, alphaForRootProportion(0.25, x), {
+    mode: "disabled",
+    rootStakeWeight: x,
+    recycleShare: 0.33,
+  });
+  assert.ok(withRecycle > noRecycle * 1.48);
+
+  // Mature subnet (SN51) has already reached all milestones.
+  const sn51 = SUBNETS.find((subnet) => subnet.netuid === 51);
+  const sn51Maturity = estimateSubnetMaturityPeriod(sn51, x, { matureRootProportion: 0.133 });
+  assert.equal(sn51Maturity.isMature, true);
+  assert.ok(sn51Maturity.maturityProgress >= 0.99);
 });
