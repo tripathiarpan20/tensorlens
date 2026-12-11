@@ -210,7 +210,8 @@ a { color: inherit; }
 .selector-band.is-primary-selector select { border-width: 2px; font-weight: 800; }
 .selector-band.is-secondary-selector { padding: 14px 18px; border: 1px dashed rgba(18,18,18,.35); background: rgba(18,18,18,.025); }
 .selector-band.is-secondary-selector select { border-color: rgba(18,18,18,.45); font-weight: 600; color: #44413a; }
-.subnet-filter-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.subnet-filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.subnet-filter-sep { width: 1px; height: 18px; background: rgba(18,18,18,.28); margin: 0 2px; }
 .subnet-filter-btn { border: 1px solid var(--ink); background: transparent; padding: 6px 10px; cursor: pointer; font: 700 .62rem/1 monospace; letter-spacing: .06em; text-transform: uppercase; color: var(--ink); }
 .subnet-filter-btn:hover:not(:disabled), .subnet-filter-btn:focus-visible { background: rgba(18,18,18,.08); }
 .subnet-filter-btn.is-active { background: var(--ink); color: var(--acid); }

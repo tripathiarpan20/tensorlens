@@ -29,6 +29,7 @@ import {
   calculateSubnetGatePassThrough,
   calculateTaoShare,
   DEFAULT_TAO_WEIGHT,
+  deriveAlphaPriceRanks,
   deriveMatureRootProportion,
   deriveNetworkRootStakeWeight,
   deriveRankGateBar,
@@ -151,14 +152,15 @@ function formatMaturityDuration(days: number | null) {
   return `${(days / 365.25).toFixed(1)} yr (${Math.round(days)}d)`;
 }
 
-function disabledSubnetOptionLabel(subnet: ModeledSubnetPoint) {
+function disabledSubnetOptionLabel(subnet: ModeledSubnetPoint, alphaRank?: number) {
   const status = getSubnetEmissionStatus(subnet);
   const tag = status === "startup"
     ? "Startup · Emissions off"
     : status === "inactive"
       ? "Inactive · Emissions off"
       : "Emissions off";
-  return `SN${subnet.netuid} · ${subnet.name} · ${tag} · ${(subnet.rootProportion * 100).toFixed(1)}% root_prop`;
+  const rankTag = alphaRank !== undefined ? ` · #${alphaRank} (${subnet.spotPrice.toFixed(4)} τ)` : "";
+  return `SN${subnet.netuid} · ${subnet.name} · ${tag}${rankTag} · ${(subnet.rootProportion * 100).toFixed(1)}% root_prop`;
 }
 
 function formatMaturityEta(days: number | null) {
@@ -1068,6 +1070,7 @@ export default function Home() {
   const [activeTab, setActiveTab] = useState<"surfaces" | "maturity">("surfaces");
   const [selectedNetuid, setSelectedNetuid] = useState(51);
   const [subnetFilter, setSubnetFilter] = useState<"all" | "enabled" | "disabled">("all");
+  const [subnetSort, setSubnetSort] = useState<"netuid" | "price-rank">("netuid");
   const [simulateEnabled, setSimulateEnabled] = useState(false);
   const [snapshot, setSnapshot] = useState<LiveSnapshot | null>(null);
   const [gateRank, setGateRank] = useState(FALLBACK_GATE_RANK);
@@ -1087,6 +1090,22 @@ export default function Home() {
   const disabledSubnets = useMemo(
     () => allSubnets.filter((subnet) => isSubnetEmissionsDisabled(subnet)),
     [allSubnets],
+  );
+  const alphaPriceRanks = useMemo(
+    () => deriveAlphaPriceRanks(allSubnets),
+    [allSubnets],
+  );
+  const sortedEnabledSubnets = useMemo(
+    () => subnetSort === "price-rank"
+      ? [...enabledSubnets].sort((a, b) => (alphaPriceRanks.get(a.netuid) ?? Infinity) - (alphaPriceRanks.get(b.netuid) ?? Infinity) || a.netuid - b.netuid)
+      : enabledSubnets,
+    [alphaPriceRanks, enabledSubnets, subnetSort],
+  );
+  const sortedDisabledSubnets = useMemo(
+    () => subnetSort === "price-rank"
+      ? [...disabledSubnets].sort((a, b) => (alphaPriceRanks.get(a.netuid) ?? Infinity) - (alphaPriceRanks.get(b.netuid) ?? Infinity) || a.netuid - b.netuid)
+      : disabledSubnets,
+    [alphaPriceRanks, disabledSubnets, subnetSort],
   );
   const availableGateRanks = Math.max(1, modelSubnets.filter(
     (subnet) => subnet.emaPrice > 0 && subnet.minerBurned < 1,
@@ -1475,7 +1494,7 @@ export default function Home() {
       <header className="hero">
         <div className="eyebrow">BITTENSOR EMISSIONS LAB / 01</div>
         <h1>See where emission<br /><em>value diverges.</em></h1>
-        <p>Model how miner burn reshapes a subnet&apos;s TAO allocation, miner value, capped liquidity injection and chain-buy surplus — using one coherent TaoStats snapshot when connected.</p>
+        <p>Model how miner burn reshapes a subnet&apos;s TAO allocation, miner value, capped liquidity injection and chain-buy surplus — using one coherent TaoStats snapshot when connected. Calculations focus solely on miner emission liquidation and exclude other factors such as owner emission allocation and validator emission allocation.</p>
       </header>
 
       <section className="selector-band is-primary-selector" aria-label="Choose a subnet">
@@ -1488,7 +1507,7 @@ export default function Home() {
               : " · connect a TaoStats key to also load live emission-disabled & startup subnets for sale"}
             ); every burn change renormalizes the complete network.
           </p>
-          <div className="subnet-filter-row" role="group" aria-label="Filter subnets by emission status">
+          <div className="subnet-filter-row" role="group" aria-label="Filter and sort subnets">
             <button
               type="button"
               className={`subnet-filter-btn ${subnetFilter === "all" ? "is-active" : ""}`}
@@ -1514,6 +1533,23 @@ export default function Home() {
             >
               Emissions off / For sale ({disabledSubnets.length})
             </button>
+            <span className="subnet-filter-sep" aria-hidden="true" />
+            <button
+              type="button"
+              className={`subnet-filter-btn ${subnetSort === "netuid" ? "is-active" : ""}`}
+              aria-pressed={subnetSort === "netuid"}
+              onClick={() => setSubnetSort("netuid")}
+            >
+              Sort: NetUID
+            </button>
+            <button
+              type="button"
+              className={`subnet-filter-btn ${subnetSort === "price-rank" ? "is-active" : ""}`}
+              aria-pressed={subnetSort === "price-rank"}
+              onClick={() => setSubnetSort("price-rank")}
+            >
+              Sort: α Price Rank
+            </button>
           </div>
         </div>
         <label>
@@ -1522,30 +1558,40 @@ export default function Home() {
             {subnetFilter !== "disabled" && (
               disabledSubnets.length > 0 && subnetFilter === "all"
                 ? (
-                  <optgroup label={`Emissions enabled (${enabledSubnets.length})`}>
-                    {enabledSubnets.map((subnet) => (
-                      <option value={subnet.netuid} key={subnet.netuid}>SN{subnet.netuid} · {subnet.name}</option>
-                    ))}
+                  <optgroup label={`Emissions enabled (${sortedEnabledSubnets.length})`}>
+                    {sortedEnabledSubnets.map((subnet) => {
+                      const rank = alphaPriceRanks.get(subnet.netuid);
+                      return (
+                        <option value={subnet.netuid} key={subnet.netuid}>
+                          SN{subnet.netuid} · {subnet.name}{rank !== undefined ? ` · #${rank} (${subnet.spotPrice.toFixed(4)} τ)` : ""}
+                        </option>
+                      );
+                    })}
                   </optgroup>
                 )
-                : enabledSubnets.map((subnet) => (
-                  <option value={subnet.netuid} key={subnet.netuid}>SN{subnet.netuid} · {subnet.name}</option>
-                ))
+                : sortedEnabledSubnets.map((subnet) => {
+                  const rank = alphaPriceRanks.get(subnet.netuid);
+                  return (
+                    <option value={subnet.netuid} key={subnet.netuid}>
+                      SN{subnet.netuid} · {subnet.name}{rank !== undefined ? ` · #${rank} (${subnet.spotPrice.toFixed(4)} τ)` : ""}
+                    </option>
+                  );
+                })
             )}
-            {subnetFilter !== "enabled" && disabledSubnets.length > 0 && (
+            {subnetFilter !== "enabled" && sortedDisabledSubnets.length > 0 && (
               subnetFilter === "all"
                 ? (
-                  <optgroup label={`Emissions disabled / For sale (${disabledSubnets.length})`}>
-                    {disabledSubnets.map((subnet) => (
+                  <optgroup label={`Emissions disabled / For sale (${sortedDisabledSubnets.length})`}>
+                    {sortedDisabledSubnets.map((subnet) => (
                       <option value={subnet.netuid} key={subnet.netuid}>
-                        {disabledSubnetOptionLabel(subnet)}
+                        {disabledSubnetOptionLabel(subnet, alphaPriceRanks.get(subnet.netuid))}
                       </option>
                     ))}
                   </optgroup>
                 )
-                : disabledSubnets.map((subnet) => (
+                : sortedDisabledSubnets.map((subnet) => (
                   <option value={subnet.netuid} key={subnet.netuid}>
-                    {disabledSubnetOptionLabel(subnet)}
+                    {disabledSubnetOptionLabel(subnet, alphaPriceRanks.get(subnet.netuid))}
                   </option>
                 ))
             )}
@@ -1559,7 +1605,11 @@ export default function Home() {
         <article>
           <span>ACTIVE MODEL</span>
           <b>SN{selectedSubnet.netuid}</b>
-          <small>{selectedSubnet.name}{isSelectedDisabled ? ` · ${slotMaturity.statusLabel}` : ""}</small>
+          <small>
+            {selectedSubnet.name}
+            {alphaPriceRanks.get(selectedSubnet.netuid) !== undefined ? ` · #${alphaPriceRanks.get(selectedSubnet.netuid)} by α price` : ""}
+            {isSelectedDisabled ? ` · ${slotMaturity.statusLabel}` : ""}
+          </small>
         </article>
         <article>
           <span>ROOT PROPORTION</span>
@@ -2476,7 +2526,7 @@ export default function Home() {
               <div><span>TOTAL TAO ALLOCATION / DAY</span><b>{compactTao(totalTaoPerDay)}</b></div>
               <div><span>PRICE-NEUTRAL LP TAO / DAY</span><b>{compactTao(liquidityTaoPerDay)}</b></div>
             </div>
-            <p className="cap-note">The LP portion is paired with newly minted α_in. Net pressure assumes miners immediately liquidate 100% of their post-burn alpha emission ({(minerShare * 100).toFixed(1)}% miner slot) at the displayed spot price.</p>
+            <p className="cap-note">The LP portion is paired with newly minted α_in. Net pressure assumes miners immediately liquidate 100% of their post-burn alpha emission ({(minerShare * 100).toFixed(1)}% miner slot) at the displayed spot price, and ignores other factors such as owner and validator emission allocations.</p>
             <details className="lp-helper">
               <summary>Why LP TAO is fixed &amp; how owners reduce it</summary>
               <p>
@@ -2644,7 +2694,7 @@ export default function Home() {
           <article>
             <span>05 · NET PRESSURE</span>
             <code>tao_net = tao_buy − (miner α × price)</code>
-            <p>Section one shows the market-impact view by subtracting 100% liquidation of each subnet&apos;s post-burn miner slot (default 41%, or the subnet&apos;s live emission weight) from chain buys.</p>
+            <p>Section one shows the market-impact view by subtracting 100% liquidation of each subnet&apos;s post-burn miner slot (default 41%, or the subnet&apos;s live emission weight) from chain buys, while excluding other factors such as owner and validator emission allocations.</p>
           </article>
           <article>
             <span>06 · RECONCILIATION</span>

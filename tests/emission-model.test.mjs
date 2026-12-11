@@ -14,6 +14,7 @@ import {
   calculateSubnetGatePassThrough,
   calculateTaoShare,
   DEFAULT_EMISSION_WEIGHTS,
+  deriveAlphaPriceRanks,
   deriveMatureRootProportion,
   deriveNetworkRootStakeWeight,
   deriveRankGateBar,
@@ -590,4 +591,21 @@ test("root prop maturity projection models decay, buyback crossover, regime orde
   });
   assert.equal(matureProj.targetEtaDays, 0);
   assert.equal(matureProj.buybackCrossoverDays, 0);
+});
+
+test("alpha price rank orders subnets by descending spot price with deterministic netuid tie-breaking", () => {
+  const ranks = deriveAlphaPriceRanks([
+    { netuid: 10, spotPrice: 0.02 },
+    { netuid: 3, spotPrice: 0.05 },
+    { netuid: 7, spotPrice: 0.05 },
+    { netuid: 99, spotPrice: 0 },
+  ]);
+  assert.equal(ranks.get(3), 1);
+  assert.equal(ranks.get(7), 2);
+  assert.equal(ranks.get(10), 3);
+  assert.equal(ranks.has(99), false);
+
+  const finneyRanks = deriveAlphaPriceRanks(SUBNETS);
+  assert.equal(finneyRanks.size, SUBNETS.length);
+  assert.equal(finneyRanks.get(51), 1);
 });
