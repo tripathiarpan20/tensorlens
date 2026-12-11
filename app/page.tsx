@@ -8,6 +8,7 @@ import {
   GATE_BAR as FALLBACK_GATE_BAR,
   GATE_EXPONENT as FALLBACK_GATE_EXPONENT,
   GATE_RANK as FALLBACK_GATE_RANK,
+  INACTIVE_SUBNETS as FALLBACK_INACTIVE_SUBNETS,
   LIVE_BLOCK as FALLBACK_LIVE_BLOCK,
   LIVE_CAPTURE as FALLBACK_LIVE_CAPTURE,
   MINER_FRACTION,
@@ -1072,7 +1073,7 @@ export default function Home() {
   const [gateRank, setGateRank] = useState(FALLBACK_GATE_RANK);
   const modelSubnets = snapshot?.subnets ?? FALLBACK_SUBNETS;
   const inactiveSubnets = useMemo(
-    () => snapshot?.inactiveSubnets ?? [],
+    () => snapshot?.inactiveSubnets ?? FALLBACK_INACTIVE_SUBNETS,
     [snapshot],
   );
   const allSubnets = useMemo(
