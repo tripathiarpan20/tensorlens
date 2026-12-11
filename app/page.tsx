@@ -1494,7 +1494,7 @@ export default function Home() {
       <header className="hero">
         <div className="eyebrow">BITTENSOR EMISSIONS LAB / 01</div>
         <h1>See where emission<br /><em>value diverges.</em></h1>
-        <p>Model how miner burn reshapes a subnet&apos;s TAO allocation, miner value, capped liquidity injection and chain-buy surplus — using one coherent TaoStats snapshot when connected.</p>
+        <p>Model how miner burn reshapes a subnet&apos;s TAO allocation, miner value, capped liquidity injection and chain-buy surplus — using one coherent TaoStats snapshot when connected. Calculations focus solely on miner emission liquidation and exclude other factors such as owner emission allocation and validator emission allocation.</p>
       </header>
 
       <section className="selector-band is-primary-selector" aria-label="Choose a subnet">
@@ -2526,7 +2526,7 @@ export default function Home() {
               <div><span>TOTAL TAO ALLOCATION / DAY</span><b>{compactTao(totalTaoPerDay)}</b></div>
               <div><span>PRICE-NEUTRAL LP TAO / DAY</span><b>{compactTao(liquidityTaoPerDay)}</b></div>
             </div>
-            <p className="cap-note">The LP portion is paired with newly minted α_in. Net pressure assumes miners immediately liquidate 100% of their post-burn alpha emission ({(minerShare * 100).toFixed(1)}% miner slot) at the displayed spot price.</p>
+            <p className="cap-note">The LP portion is paired with newly minted α_in. Net pressure assumes miners immediately liquidate 100% of their post-burn alpha emission ({(minerShare * 100).toFixed(1)}% miner slot) at the displayed spot price, and ignores other factors such as owner and validator emission allocations.</p>
             <details className="lp-helper">
               <summary>Why LP TAO is fixed &amp; how owners reduce it</summary>
               <p>
@@ -2694,7 +2694,7 @@ export default function Home() {
           <article>
             <span>05 · NET PRESSURE</span>
             <code>tao_net = tao_buy − (miner α × price)</code>
-            <p>Section one shows the market-impact view by subtracting 100% liquidation of each subnet&apos;s post-burn miner slot (default 41%, or the subnet&apos;s live emission weight) from chain buys.</p>
+            <p>Section one shows the market-impact view by subtracting 100% liquidation of each subnet&apos;s post-burn miner slot (default 41%, or the subnet&apos;s live emission weight) from chain buys, while excluding other factors such as owner and validator emission allocations.</p>
           </article>
           <article>
             <span>06 · RECONCILIATION</span>
