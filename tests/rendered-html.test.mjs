@@ -43,6 +43,7 @@ test("server-renders the Tensor Lens emissions dashboard", async () => {
   assert.match(html, /NET CHAIN-BUY PRESSURE.*DAY/i);
   assert.match(html, /MINER LIQUIDATION.*DAY/i);
   assert.match(html, /GAMMA EMISSION SELL.*DAY/i);
+  assert.match(html, /GAMMA EMISSION SHARE/i);
   assert.match(html, /MINER EMISSION SHARE/i);
   assert.match(html, /Rank 48.*midpoint/i);
   assert.match(html, /TOTAL TAO ALLOCATION.*DAY/i);
@@ -71,11 +72,13 @@ test("server-renders the Tensor Lens emissions dashboard", async () => {
   assert.match(html, /SN134 · Subnet 134 · Startup · Emissions off/i);
   assert.doesNotMatch(html, /\$\$[0-9]/);
   assert.match(html, /value="51" selected="">SN<!-- -->51<!-- --> · <!-- -->lium\.io<!-- --> · #1 \(/);
+  assert.match(html, /SN<!-- -->3<!-- --> · <!-- -->Teutonic.*· γ 10%/);
   assert.match(html, /Sort: α Price Rank/);
   assert.match(html, /#1 by α price/);
   assert.match(html, /owner emission allocation and validator emission allocation/i);
   assert.match(html, /TaoStats|TAOSTATS CONNECTION/);
   assert.match(html, /TAOSTATS CONNECTION/);
+  assert.match(html, /aria-expanded="false"/);
   assert.match(html, /HISTORICAL FALLBACK/);
   assert.doesNotMatch(html, /codex-preview|Your site is taking shape|react-loading-skeleton/i);
 });

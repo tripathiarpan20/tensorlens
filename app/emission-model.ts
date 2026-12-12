@@ -734,6 +734,7 @@ export type RootPropProjectionPoint = {
   lpCeilingTaoPerDay: number;
   lpTaoPerDay: number;
   chainBuyTaoPerDay: number;
+  sellTaoPerDay: number;
   netBuyTaoPerDay: number;
   rootValidatorShare: number;
 };
@@ -1072,6 +1073,7 @@ function evaluateMaturityState(
   const lpCeilingTaoPerDay = lpCeilingTaoPerBlock * blocksPerDay;
   const lpTaoPerDay = effectiveTaoPerBlock <= 0 ? 0 : routing.liquidityTao * blocksPerDay;
   const chainBuyTaoPerDay = effectiveTaoPerBlock <= 0 ? 0 : routing.chainBuyTao * blocksPerDay;
+  const sellTaoPerDay = (minerLiq.minerTao + gammaSell.gammaTao) * blocksPerDay;
   const netBuyTaoPerDay = (routing.chainBuyTao - minerLiq.minerTao - gammaSell.gammaTao) * blocksPerDay;
 
   return {
@@ -1083,6 +1085,7 @@ function evaluateMaturityState(
     lpCeilingTaoPerDay,
     lpTaoPerDay,
     chainBuyTaoPerDay,
+    sellTaoPerDay,
     netBuyTaoPerDay,
     rootValidatorShare: calculateRootBaselineShare(rp),
   };
@@ -1157,6 +1160,7 @@ function simulateMaturityTrajectory(params: {
       lpCeilingTaoPerDay: state.lpCeilingTaoPerDay,
       lpTaoPerDay: state.lpTaoPerDay,
       chainBuyTaoPerDay: state.chainBuyTaoPerDay,
+      sellTaoPerDay: state.sellTaoPerDay,
       netBuyTaoPerDay: state.netBuyTaoPerDay,
       rootValidatorShare: state.rootValidatorShare,
     });
