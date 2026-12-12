@@ -8,6 +8,7 @@ import {
   buildSimulationNetwork,
   calculateEmissionRouting,
   calculateEmissionSplitBreakdown,
+  calculateGammaEmissionSell,
   calculateGrossAllocationGapUsd,
   calculateMinerLiquidation,
   calculateRootBaselineShare,
@@ -25,6 +26,7 @@ import {
   getSubnetEmissionStatus,
   isSubnetEmissionsDisabled,
   projectRootPropMaturity,
+  resolveGammaShare,
   resolveMinerShare,
   rootProportionForAlpha,
   setEmissionWeightSlot,
@@ -671,4 +673,84 @@ test("EMA convergence mode sets steady-state EMA (capped at 1.0), lifts young-su
   });
   assert.ok(pumpedProj.buybackCrossoverRootProp !== null && pumpedProj.buybackCrossoverRootProp > 0.15);
   assert.ok(pumpedProj.targetEtaDays < baseProj.targetEtaDays);
+});
+
+test("outgoing Gamma emission models chain-executed AMM sells, editable split slot, and maturity net-buy impact", () => {
+  // Helper math: Gamma share converts alpha_out * gamma_share directly into AMM sell TAO at spot.
+  const gammaSell = calculateGammaEmissionSell(1, 0.10, 0.02);
+  assert.ok(Math.abs(gammaSell.gammaAlpha - 0.10) < 1e-12);
+  assert.ok(Math.abs(gammaSell.gammaTao - 0.002) < 1e-12);
+  assert.equal(resolveGammaShare(undefined), 0);
+  assert.equal(resolveGammaShare(null), 0);
+  assert.equal(resolveGammaShare(1.5), 1);
+  assert.equal(resolveGammaShare(-0.1), 0);
+
+  // Editable gamma slot stays chain-valid, rebalances cleanly, supports locking, and computes min target count.
+  const sn3 = SUBNETS.find((subnet) => subnet.netuid === 3);
+  assert.ok(sn3 && sn3.gammaShare === 0.1, "expected SN3 Teutonic with 10% gammaShare in bundled snapshot");
+  const sn3RootProp = sn3.rootProportion;
+
+  const gamma10 = buildEmissionWeightPreset("gamma-10", DEFAULT_EMISSION_WEIGHTS, sn3RootProp, false);
+  assert.ok(Math.abs(gamma10.gamma - 0.10) < 1e-12);
+  const gamma10Check = validateEmissionWeights(gamma10, sn3RootProp, false);
+  assert.equal(gamma10Check.valid, true);
+  assert.equal(gamma10Check.minGammaTargets, 1);
+
+  // Historical preset resets gamma back to 0 (true 18/41/41).
+  const historical = buildEmissionWeightPreset("historical", gamma10, sn3RootProp, false);
+  assert.equal(historical.gamma, 0);
+  assert.ok(Math.abs(historical.owner - 0.18) < 1e-6);
+  assert.ok(Math.abs(historical.validator - 0.41) < 1e-6);
+  assert.ok(Math.abs(historical.miner - 0.41) < 1e-6);
+
+  // Dialing gamma above 10% (multi-target) stays chain-valid and reports required target count (ceil(gamma / 0.10)).
+  const gamma25 = setEmissionWeightSlot(DEFAULT_EMISSION_WEIGHTS, "gamma", 0.25, sn3RootProp, false, ["owner"]);
+  assert.ok(Math.abs(gamma25.owner - 0.18) < 1e-12);
+  assert.ok(Math.abs(gamma25.gamma - 0.25) < 1e-12);
+  const gamma25Check = validateEmissionWeights(gamma25, sn3RootProp, false);
+  assert.equal(gamma25Check.valid, true);
+  assert.equal(gamma25Check.minGammaTargets, 3);
+
+  // Negative gamma is rejected by validation.
+  const negGamma = validateEmissionWeights({ ...DEFAULT_EMISSION_WEIGHTS, gamma: -0.05, miner: 0.46 }, sn3RootProp, false);
+  assert.equal(negGamma.valid, false);
+  assert.ok(negGamma.errors.some((msg) => /Gamma slot/i.test(msg)));
+
+  // Split breakdown exposes gamma sell TAO/USD and totalProtocolSell = minerPostBurn + gammaSlot.
+  const breakdown = calculateEmissionSplitBreakdown(1, 0.02, 150, gamma10, 0.25, sn3RootProp, 7200);
+  assert.ok(Math.abs(breakdown.gammaSlotTaoPerDay - (7200 * 0.02 * 0.10)) < 1e-9);
+  assert.ok(Math.abs(breakdown.gammaSlotUsdPerDay - breakdown.gammaSlotTaoPerDay * 150) < 1e-9);
+  assert.ok(
+    Math.abs(breakdown.totalProtocolSellTaoPerDay - (breakdown.minerPostBurnTaoPerDay + breakdown.gammaSlotTaoPerDay)) < 1e-9,
+  );
+
+  // Maturity projection: outgoing Gamma lowers netBuyTaoPerDay without slowing alpha_issuance / root_prop ETA.
+  const x = deriveNetworkRootStakeWeight(SUBNETS);
+  const noGammaProj = projectRootPropMaturity({
+    currentAlpha: 260_600,
+    currentRootProportion: 0.7954,
+    rootStakeWeight: x,
+    taoPerBlock: 123.72 / 7200,
+    spotPrice: 0.0283,
+    minerShare: 0.41,
+    minerBurn: 0,
+    gammaShare: 0,
+    targetRootProportion: 0.133,
+  });
+  const withGammaProj = projectRootPropMaturity({
+    currentAlpha: 260_600,
+    currentRootProportion: 0.7954,
+    rootStakeWeight: x,
+    taoPerBlock: 123.72 / 7200,
+    spotPrice: 0.0283,
+    minerShare: 0.41,
+    minerBurn: 0,
+    gammaShare: 0.10,
+    targetRootProportion: 0.133,
+  });
+  assert.equal(withGammaProj.targetEtaDays, noGammaProj.targetEtaDays);
+  assert.ok(withGammaProj.currentNetBuyTaoPerDay < noGammaProj.currentNetBuyTaoPerDay);
+  assert.ok(
+    Math.abs((noGammaProj.targetNetBuyTaoPerDay - withGammaProj.targetNetBuyTaoPerDay) - (7200 * 0.0283 * 0.10)) < 1e-6,
+  );
 });

@@ -219,12 +219,13 @@ a { color: inherit; }
 .split-status strong { letter-spacing: .09em; }
 .split-status.is-valid { border-color: #138757; color: #0c6740; background: rgba(22,199,132,.09); }
 .split-status.is-invalid { border-color: #a32347; color: #8c1637; background: rgba(255,63,145,.1); }
-.split-impact-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--ink); border-left: 1px solid var(--ink); }
+.split-impact-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--ink); border-left: 1px solid var(--ink); }
 .split-impact-grid article { padding: 14px 16px; border-right: 1px solid var(--ink); border-bottom: 1px solid var(--ink); display: grid; gap: 5px; }
 .split-impact-grid span { font: 700 .56rem/1.2 monospace; letter-spacing: .12em; color: #6e6b63; }
 .split-impact-grid b { font: 800 1.2rem/1.1 monospace; letter-spacing: -.04em; }
 .split-impact-grid b.is-pos { color: #0c6740; }
 .split-impact-grid b.is-neg { color: #b51f5b; }
+.split-impact-grid b.is-gamma { color: #6832d6; }
 .split-impact-grid small { font: .62rem/1.35 monospace; color: #5f5c54; }
 .selector-band { margin: 0 4vw 22px; display: flex; justify-content: space-between; align-items: end; gap: 24px; }
 .selector-band > div { min-width: 0; flex: 1 1 320px; }

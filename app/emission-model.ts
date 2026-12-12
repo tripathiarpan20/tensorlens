@@ -1,6 +1,6 @@
 import { MINER_FRACTION, type SubnetPoint } from "./emission-data.ts";
 
-export type EmissionWeightSlot = "burn" | "recycle" | "owner" | "validator" | "miner";
+export type EmissionWeightSlot = "burn" | "recycle" | "owner" | "validator" | "miner" | "gamma";
 
 export type EmissionWeights = {
   burn: number;
@@ -37,6 +37,8 @@ export const EMISSION_WEIGHT_LIMITS = {
   maxOwner: 0.33,
   maxValidator: 0.50,
   minMiner: 0.33,
+  maxGammaPerTarget: 0.10,
+  maxGammaTargets: 16,
   defaultValidatorShare: 0.41,
   validatorRootEpsilon: 0.001,
 } as const;
@@ -47,6 +49,14 @@ export function resolveMinerShare(
 ) {
   if (typeof minerShare !== "number" || !Number.isFinite(minerShare)) return fallback;
   return Math.min(1, Math.max(0, minerShare));
+}
+
+export function resolveGammaShare(
+  gammaShare: number | null | undefined,
+  fallback = 0,
+) {
+  if (typeof gammaShare !== "number" || !Number.isFinite(gammaShare)) return fallback;
+  return Math.min(1, Math.max(0, gammaShare));
 }
 
 export function calculateRootBaselineShare(rootProportion: number) {
@@ -69,25 +79,24 @@ export function getEmissionWeightBounds(
   weights: EmissionWeights,
   leased = false,
 ) {
-  const gamma = Math.min(1, Math.max(0, weights.gamma));
-  const budget = Math.max(0, 1 - gamma);
   const rootBaselineShare = calculateRootBaselineShare(rootProportion);
   const validatorMin = Math.min(EMISSION_WEIGHT_LIMITS.maxValidator, getValidatorFloor(rootProportion));
   const ownerMin = leased ? EMISSION_WEIGHT_LIMITS.leasedMinOwner : EMISSION_WEIGHT_LIMITS.minOwner;
-  const minerMin = Math.min(EMISSION_WEIGHT_LIMITS.minMiner, budget);
-  const ownerMax = Math.min(EMISSION_WEIGHT_LIMITS.maxOwner, Math.max(ownerMin, budget - minerMin - validatorMin));
-  const validatorMax = Math.min(EMISSION_WEIGHT_LIMITS.maxValidator, Math.max(validatorMin, budget - minerMin - ownerMin));
+  const minerMin = EMISSION_WEIGHT_LIMITS.minMiner;
+  const ownerMax = Math.min(EMISSION_WEIGHT_LIMITS.maxOwner, Math.max(ownerMin, 1 - minerMin - validatorMin));
+  const validatorMax = Math.min(EMISSION_WEIGHT_LIMITS.maxValidator, Math.max(validatorMin, 1 - minerMin - ownerMin));
   const maxBurnRecycleTotal = Math.min(
     EMISSION_WEIGHT_LIMITS.maxBurnRecycle,
-    Math.max(0, budget - minerMin - ownerMin - validatorMin),
+    Math.max(0, 1 - minerMin - ownerMin - validatorMin),
   );
   const burnMax = Math.max(0, Math.min(maxBurnRecycleTotal, maxBurnRecycleTotal - weights.recycle));
   const recycleMax = Math.max(0, Math.min(maxBurnRecycleTotal, maxBurnRecycleTotal - weights.burn));
-  const minerMax = Math.max(minerMin, budget - ownerMin - validatorMin);
+  const minerMax = Math.max(minerMin, 1 - ownerMin - validatorMin);
+  const gammaMax = Math.max(0, 1 - minerMin - ownerMin - validatorMin);
 
   return {
     rootBaselineShare,
-    gamma,
+    gamma: { min: 0, max: gammaMax, perTargetMax: EMISSION_WEIGHT_LIMITS.maxGammaPerTarget },
     burn: { min: 0, max: burnMax, combinedMax: maxBurnRecycleTotal },
     recycle: { min: 0, max: recycleMax, combinedMax: maxBurnRecycleTotal },
     owner: { min: ownerMin, max: ownerMax },
@@ -108,6 +117,9 @@ export function validateEmissionWeights(
 
   if (weights.burn < -eps || weights.recycle < -eps) {
     errors.push("Burn and recycle slots cannot be negative.");
+  }
+  if (weights.gamma < -eps) {
+    errors.push("Gamma slot cannot be negative.");
   }
   if (weights.burn + weights.recycle > EMISSION_WEIGHT_LIMITS.maxBurnRecycle + eps) {
     errors.push("Burn + recycle exceeds the 33% chain cap (BurnRecycleEmissionAboveMaximum).");
@@ -138,6 +150,9 @@ export function validateEmissionWeights(
 
   const rootShare = Math.min(Math.max(0, weights.validator), rootBaselineShare);
   const alphaValidatorShare = Math.max(0, weights.validator - rootShare);
+  const minGammaTargets = weights.gamma > eps
+    ? Math.ceil((weights.gamma - 1e-6) / EMISSION_WEIGHT_LIMITS.maxGammaPerTarget)
+    : 0;
 
   return {
     valid: errors.length === 0,
@@ -145,6 +160,7 @@ export function validateEmissionWeights(
     rootBaselineShare,
     rootShare,
     alphaValidatorShare,
+    minGammaTargets,
     sum,
   };
 }
@@ -197,16 +213,14 @@ export function setEmissionWeightSlot(
   locked.delete(slot);
 
   const next: EmissionWeights = { ...current };
-  const gamma = clamp(current.gamma, 0, 1);
-  next.gamma = gamma;
-  const budget = Math.max(0, 1 - gamma);
   const validatorMin = getValidatorFloor(rootProportion);
   const ownerMin = leased ? EMISSION_WEIGHT_LIMITS.leasedMinOwner : EMISSION_WEIGHT_LIMITS.minOwner;
-  const minerMin = Math.min(EMISSION_WEIGHT_LIMITS.minMiner, budget);
+  const minerMin = EMISSION_WEIGHT_LIMITS.minMiner;
   const maxBurnRecycle = Math.min(
     EMISSION_WEIGHT_LIMITS.maxBurnRecycle,
-    Math.max(0, budget - minerMin - ownerMin - validatorMin),
+    Math.max(0, 1 - minerMin - ownerMin - validatorMin),
   );
+  const gammaMax = Math.max(0, 1 - minerMin - ownerMin - validatorMin);
 
   const mins: Record<EmissionWeightSlot, number> = {
     burn: 0,
@@ -214,13 +228,15 @@ export function setEmissionWeightSlot(
     owner: ownerMin,
     validator: validatorMin,
     miner: minerMin,
+    gamma: 0,
   };
   const maxs: Record<EmissionWeightSlot, number> = {
     burn: maxBurnRecycle,
     recycle: maxBurnRecycle,
-    owner: Math.min(EMISSION_WEIGHT_LIMITS.maxOwner, Math.max(ownerMin, budget - minerMin - validatorMin)),
-    validator: Math.min(EMISSION_WEIGHT_LIMITS.maxValidator, Math.max(validatorMin, budget - minerMin - ownerMin)),
-    miner: Math.max(minerMin, budget - ownerMin - validatorMin),
+    owner: Math.min(EMISSION_WEIGHT_LIMITS.maxOwner, Math.max(ownerMin, 1 - minerMin - validatorMin)),
+    validator: Math.min(EMISSION_WEIGHT_LIMITS.maxValidator, Math.max(validatorMin, 1 - minerMin - ownerMin)),
+    miner: Math.max(minerMin, 1 - ownerMin - validatorMin),
+    gamma: gammaMax,
   };
 
   for (const key of locked) {
@@ -244,7 +260,7 @@ export function setEmissionWeightSlot(
     next.burn = Math.max(0, maxBurnRecycle - next.recycle);
   }
 
-  for (const key of ["burn", "recycle", "owner", "validator", "miner"] as EmissionWeightSlot[]) {
+  for (const key of ["burn", "recycle", "owner", "validator", "miner", "gamma"] as EmissionWeightSlot[]) {
     if (key !== slot && !locked.has(key)) next[key] = clamp(next[key], mins[key], maxs[key]);
   }
   if (next.burn + next.recycle > maxBurnRecycle) {
@@ -260,8 +276,8 @@ export function setEmissionWeightSlot(
     }
   }
 
-  const currentSum = next.burn + next.recycle + next.owner + next.validator + next.miner;
-  let residual = budget - currentSum;
+  const currentSum = next.burn + next.recycle + next.owner + next.validator + next.miner + next.gamma;
+  let residual = 1 - currentSum;
 
   const coreOthers = (["owner", "validator", "miner"] as EmissionWeightSlot[]).filter(
     (key) => key !== slot && !locked.has(key),
@@ -269,10 +285,14 @@ export function setEmissionWeightSlot(
   const burnRecycleOthers = (["burn", "recycle"] as EmissionWeightSlot[]).filter(
     (key) => key !== slot && !locked.has(key),
   );
+  const gammaOther = slot !== "gamma" && !locked.has("gamma")
+    ? (["gamma"] as EmissionWeightSlot[])
+    : [];
 
   if (residual < 0) {
     residual = distributeDelta(next, burnRecycleOthers, residual, mins, maxs);
     residual = distributeDelta(next, coreOthers, residual, mins, maxs);
+    residual = distributeDelta(next, gammaOther, residual, mins, maxs);
   } else if (residual > 0) {
     residual = distributeDelta(next, coreOthers, residual, mins, maxs);
     if (residual > 1e-12 && burnRecycleOthers.length) {
@@ -287,6 +307,9 @@ export function setEmissionWeightSlot(
         const leftover = distributeDelta(next, burnRecycleOthers, applied, mins, dynamicMaxs);
         residual -= applied - leftover;
       }
+    }
+    if (residual > 1e-12 && gammaOther.length) {
+      residual = distributeDelta(next, gammaOther, residual, mins, maxs);
     }
   }
 
@@ -318,7 +341,7 @@ export function resolveSubnetEmissionWeights(subnet: ModeledSubnetPoint): Emissi
   return setEmissionWeightSlot(DEFAULT_EMISSION_WEIGHTS, "miner", minerShare, subnet.rootProportion, false);
 }
 
-export type EmissionWeightPreset = "reference" | "historical" | "min-miner" | "max-burn";
+export type EmissionWeightPreset = "reference" | "historical" | "min-miner" | "max-burn" | "gamma-10";
 
 export function buildEmissionWeightPreset(
   preset: EmissionWeightPreset,
@@ -331,8 +354,6 @@ export function buildEmissionWeightPreset(
       ? setEmissionWeightSlot(reference, "owner", EMISSION_WEIGHT_LIMITS.leasedMinOwner, rootProportion, true)
       : { ...reference };
   }
-  const gamma = clamp(reference.gamma, 0, 1);
-  const budget = Math.max(0, 1 - gamma);
   const validatorMin = getValidatorFloor(rootProportion);
   const ownerMin = leased ? EMISSION_WEIGHT_LIMITS.leasedMinOwner : EMISSION_WEIGHT_LIMITS.minOwner;
 
@@ -340,10 +361,10 @@ export function buildEmissionWeightPreset(
     const base: EmissionWeights = {
       burn: 0,
       recycle: 0,
-      owner: 0.18 * budget,
-      validator: 0.41 * budget,
-      miner: 0.41 * budget,
-      gamma,
+      owner: 0.18,
+      validator: 0.41,
+      miner: 0.41,
+      gamma: 0,
     };
     return setEmissionWeightSlot(base, "validator", Math.max(base.validator, validatorMin), rootProportion, leased);
   }
@@ -352,6 +373,12 @@ export function buildEmissionWeightPreset(
     return setEmissionWeightSlot(reference, "miner", EMISSION_WEIGHT_LIMITS.minMiner, rootProportion, leased);
   }
 
+  if (preset === "gamma-10") {
+    return setEmissionWeightSlot(reference, "gamma", EMISSION_WEIGHT_LIMITS.maxGammaPerTarget, rootProportion, leased);
+  }
+
+  const gamma = clamp(reference.gamma, 0, Math.max(0, 1 - EMISSION_WEIGHT_LIMITS.minMiner - ownerMin - validatorMin));
+  const budget = Math.max(0, 1 - gamma);
   const miner = Math.min(EMISSION_WEIGHT_LIMITS.minMiner, budget);
   const maxBurn = Math.min(
     EMISSION_WEIGHT_LIMITS.maxBurnRecycle,
@@ -399,6 +426,7 @@ export function calculateEmissionSplitBreakdown(
   const burnSlotTaoPerDay = totalTaoPerDay * Math.max(0, weights.burn);
   const recycleSlotTaoPerDay = totalTaoPerDay * Math.max(0, weights.recycle);
   const gammaSlotTaoPerDay = totalTaoPerDay * Math.max(0, weights.gamma);
+  const totalProtocolSellTaoPerDay = minerPostBurnTaoPerDay + gammaSlotTaoPerDay;
 
   return {
     totalTaoPerDay,
@@ -420,6 +448,9 @@ export function calculateEmissionSplitBreakdown(
     burnSlotTaoPerDay,
     recycleSlotTaoPerDay,
     gammaSlotTaoPerDay,
+    gammaSlotUsdPerDay: gammaSlotTaoPerDay * safeUsd,
+    totalProtocolSellTaoPerDay,
+    totalProtocolSellUsdPerDay: totalProtocolSellTaoPerDay * safeUsd,
   };
 }
 
@@ -519,6 +550,21 @@ export function calculateMinerLiquidation(
   return {
     minerAlpha,
     minerTao: minerAlpha * Math.max(0, spotPrice),
+  };
+}
+
+// Protocol-enforced outgoing Gamma emission sell: at epoch, the chain sells
+// `alpha_out * gamma_share` on the paying subnet's AMM for TAO to buy & burn target alpha.
+export function calculateGammaEmissionSell(
+  alphaEmission: number,
+  gammaFraction: number,
+  spotPrice: number,
+) {
+  const gammaAlpha = Math.max(0, alphaEmission) * resolveGammaShare(gammaFraction, 0);
+
+  return {
+    gammaAlpha,
+    gammaTao: gammaAlpha * Math.max(0, spotPrice),
   };
 }
 
@@ -1000,6 +1046,7 @@ function evaluateMaturityState(
   spotPrice: number,
   minerShare: number,
   minerBurn: number,
+  gammaShare: number,
   recycle: number,
   regime: MaturityRegime,
   blocksPerDay: number,
@@ -1021,10 +1068,11 @@ function evaluateMaturityState(
       ? rp * rate
       : routing.alphaIn;
   const minerLiq = calculateMinerLiquidation(rate, minerShare, minerBurn, spotPrice);
+  const gammaSell = calculateGammaEmissionSell(rate, gammaShare, spotPrice);
   const lpCeilingTaoPerDay = lpCeilingTaoPerBlock * blocksPerDay;
   const lpTaoPerDay = effectiveTaoPerBlock <= 0 ? 0 : routing.liquidityTao * blocksPerDay;
   const chainBuyTaoPerDay = effectiveTaoPerBlock <= 0 ? 0 : routing.chainBuyTao * blocksPerDay;
-  const netBuyTaoPerDay = (routing.chainBuyTao - minerLiq.minerTao) * blocksPerDay;
+  const netBuyTaoPerDay = (routing.chainBuyTao - minerLiq.minerTao - gammaSell.gammaTao) * blocksPerDay;
 
   return {
     rate,
@@ -1047,6 +1095,7 @@ function simulateMaturityTrajectory(params: {
   spotPrice: number;
   minerShare: number;
   minerBurn: number;
+  gammaShare: number;
   recycle: number;
   regime: MaturityRegime;
   blocksPerDay: number;
@@ -1061,6 +1110,7 @@ function simulateMaturityTrajectory(params: {
     spotPrice,
     minerShare,
     minerBurn,
+    gammaShare,
     recycle,
     regime,
     blocksPerDay,
@@ -1085,6 +1135,7 @@ function simulateMaturityTrajectory(params: {
     spotPrice,
     minerShare,
     minerBurn,
+    gammaShare,
     recycle,
     regime,
     blocksPerDay,
@@ -1122,6 +1173,7 @@ function simulateMaturityTrajectory(params: {
       spotPrice,
       minerShare,
       minerBurn,
+      gammaShare,
       recycle,
       regime,
       blocksPerDay,
@@ -1134,6 +1186,7 @@ function simulateMaturityTrajectory(params: {
       spotPrice,
       minerShare,
       minerBurn,
+      gammaShare,
       recycle,
       regime,
       blocksPerDay,
@@ -1187,6 +1240,7 @@ export function projectRootPropMaturity(params: {
   spotPrice: number;
   minerShare: number;
   minerBurn: number;
+  gammaShare?: number;
   recycleShare?: number;
   regime?: MaturityRegime;
   targetRootProportion?: number;
@@ -1216,6 +1270,7 @@ export function projectRootPropMaturity(params: {
   const safeSpotPrice = Math.max(0, Number.isFinite(params.spotPrice) ? params.spotPrice : 0);
   const safeMinerShare = resolveMinerShare(params.minerShare, MINER_FRACTION);
   const safeMinerBurn = clamp(Number.isFinite(params.minerBurn) ? params.minerBurn : 0, 0, 1);
+  const safeGammaShare = resolveGammaShare(params.gammaShare, 0);
   const recycle = clamp(params.recycleShare ?? 0, 0, EMISSION_WEIGHT_LIMITS.maxBurnRecycle);
   const regime: MaturityRegime = params.regime ?? "active";
   const matureRef = clamp(params.matureReferenceRootProportion ?? DEFAULT_MATURE_ROOT_PROPORTION, 0.05, 0.8);
@@ -1234,6 +1289,7 @@ export function projectRootPropMaturity(params: {
     spotPrice: safeSpotPrice,
     minerShare: safeMinerShare,
     minerBurn: safeMinerBurn,
+    gammaShare: safeGammaShare,
     recycle,
     regime,
     blocksPerDay,
@@ -1249,6 +1305,7 @@ export function projectRootPropMaturity(params: {
     spotPrice: safeSpotPrice,
     minerShare: safeMinerShare,
     minerBurn: safeMinerBurn,
+    gammaShare: safeGammaShare,
     recycle,
     regime: "alpha-out-only",
     blocksPerDay,
@@ -1265,6 +1322,7 @@ export function projectRootPropMaturity(params: {
       spotPrice: safeSpotPrice,
       minerShare: safeMinerShare,
       minerBurn: safeMinerBurn,
+      gammaShare: safeGammaShare,
       recycle: 0,
       regime,
       blocksPerDay,
@@ -1300,6 +1358,7 @@ export function projectRootPropMaturity(params: {
     safeSpotPrice,
     safeMinerShare,
     safeMinerBurn,
+    safeGammaShare,
     recycle,
     regime,
     blocksPerDay,
@@ -1316,6 +1375,7 @@ export function projectRootPropMaturity(params: {
       safeSpotPrice,
       safeMinerShare,
       safeMinerBurn,
+      safeGammaShare,
       recycle,
       regime,
       blocksPerDay,
