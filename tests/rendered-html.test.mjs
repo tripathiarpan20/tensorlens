@@ -42,6 +42,7 @@ test("server-renders the Tensor Lens emissions dashboard", async () => {
   assert.match(html, /X axis is miner burn.*Y axis is TAO emission.*Z axis is the modeled result/i);
   assert.match(html, /NET CHAIN-BUY PRESSURE.*DAY/i);
   assert.match(html, /MINER LIQUIDATION.*DAY/i);
+  assert.match(html, /GAMMA EMISSION SELL.*DAY/i);
   assert.match(html, /MINER EMISSION SHARE/i);
   assert.match(html, /Rank 48.*midpoint/i);
   assert.match(html, /TOTAL TAO ALLOCATION.*DAY/i);

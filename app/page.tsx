@@ -24,6 +24,7 @@ import {
   buildSimulationNetwork,
   calculateEmissionRouting,
   calculateEmissionSplitBreakdown,
+  calculateGammaEmissionSell,
   calculateGrossAllocationGapUsd,
   calculateMinerLiquidation,
   calculateSubnetGatePassThrough,
@@ -39,6 +40,7 @@ import {
   getSubnetEmissionStatus,
   isSubnetEmissionsDisabled,
   projectRootPropMaturity,
+  resolveGammaShare,
   resolveMinerShare,
   resolveSubnetEmissionWeights,
   setEmissionWeightSlot,
@@ -78,8 +80,13 @@ function surfaceValue(
     burn,
     subnet.spotPrice,
   );
+  const gammaSell = calculateGammaEmissionSell(
+    alphaRate,
+    resolveGammaShare(subnet.gammaShare, 0),
+    subnet.spotPrice,
+  );
   if (mode === "pressure") {
-    return (routing.chainBuyTao - minerLiquidation.minerTao) * BLOCKS_PER_DAY;
+    return (routing.chainBuyTao - minerLiquidation.minerTao - gammaSell.gammaTao) * BLOCKS_PER_DAY;
   }
   const minerUsd = minerLiquidation.minerTao * taoUsdRate * BLOCKS_PER_DAY;
   const taoUsd = taoPerBlock * taoUsdRate * BLOCKS_PER_DAY;
@@ -193,6 +200,7 @@ function MaturityTrajectoryCanvas({
   chartMode,
   horizonDays,
   minerLiquidationTaoPerDay,
+  gammaSellTaoPerDay,
   scrubIndex,
   onScrubIndex,
 }: {
@@ -201,6 +209,7 @@ function MaturityTrajectoryCanvas({
   chartMode: MaturityChartMode;
   horizonDays: number;
   minerLiquidationTaoPerDay: number;
+  gammaSellTaoPerDay: number;
   scrubIndex: number | null;
   onScrubIndex: (index: number | null) => void;
 }) {
@@ -240,10 +249,11 @@ function MaturityTrajectoryCanvas({
     const baseline = projection.alphaOutOnlySeries;
     if (!series.length) return;
 
+    const totalProtocolSellTaoPerDay = minerLiquidationTaoPerDay + gammaSellTaoPerDay;
     const maxTaoY = chartMode === "routing"
       ? Math.max(
         1,
-        minerLiquidationTaoPerDay * 1.15,
+        totalProtocolSellTaoPerDay * 1.15,
         ...series.map((p) => Math.max(p.lpCeilingTaoPerDay, p.lpTaoPerDay, p.chainBuyTaoPerDay) * 1.12),
       )
       : 1;
@@ -425,21 +435,24 @@ function MaturityTrajectoryCanvas({
         ctx.stroke();
       }
     } else {
-      // Routing view: LP TAO/day vs Chain-Buy TAO/day + Miner Liquidation reference
-      const minerY = yForValue(minerLiquidationTaoPerDay);
+      // Routing view: LP TAO/day vs Chain-Buy TAO/day + Miner & Gamma Sell reference
+      const sellY = yForValue(totalProtocolSellTaoPerDay);
       ctx.save();
       ctx.setLineDash([5, 4]);
       ctx.strokeStyle = "rgba(255,63,145,.8)";
       ctx.lineWidth = 1.3;
       ctx.beginPath();
-      ctx.moveTo(pad.left, minerY);
-      ctx.lineTo(pad.left + plotW, minerY);
+      ctx.moveTo(pad.left, sellY);
+      ctx.lineTo(pad.left + plotW, sellY);
       ctx.stroke();
       ctx.restore();
       ctx.fillStyle = "#ff619f";
       ctx.textAlign = "right";
       ctx.textBaseline = "bottom";
-      ctx.fillText(`MINER SELL ${compactTao(minerLiquidationTaoPerDay)}/D`, pad.left + plotW - 6, minerY - 4);
+      const sellLabel = gammaSellTaoPerDay > 1e-6
+        ? `MINER + GAMMA SELL ${compactTao(totalProtocolSellTaoPerDay)}/D`
+        : `MINER SELL ${compactTao(minerLiquidationTaoPerDay)}/D`;
+      ctx.fillText(sellLabel, pad.left + plotW - 6, sellY - 4);
 
       if (regime === "alpha-out-only") {
         // In alpha-out-only (0% TAO emission / 100% burn or disabled), actual LP & chain-buy TAO are 0;
@@ -490,7 +503,7 @@ function MaturityTrajectoryCanvas({
       ctx.lineWidth = 1.2;
       ctx.stroke();
     }
-  }, [chartMode, horizonDays, minerLiquidationTaoPerDay, projection, regime, scrubIndex, sizeTick]);
+  }, [chartMode, gammaSellTaoPerDay, horizonDays, minerLiquidationTaoPerDay, projection, regime, scrubIndex, sizeTick]);
 
   const handlePointer = (clientX: number, target: HTMLCanvasElement) => {
     const rect = target.getBoundingClientRect();
@@ -1292,11 +1305,17 @@ export default function Home() {
   const maxSharePercent = maxShare * 100;
   const alphaRate = alphaEmissionRate(selectedSubnet.totalAlpha);
   const minerShare = resolveMinerShare(selectedSubnet.minerShare, MINER_FRACTION);
+  const gammaShare = resolveGammaShare(selectedSubnet.gammaShare, 0);
   const taoPerBlock = taoShare * BLOCK_EMISSION_TAO;
   const minerLiquidation = calculateMinerLiquidation(
     alphaRate,
     minerShare,
     burn,
+    selectedSubnet.spotPrice,
+  );
+  const gammaSell = calculateGammaEmissionSell(
+    alphaRate,
+    gammaShare,
     selectedSubnet.spotPrice,
   );
   const minerUsd = minerLiquidation.minerTao * taoUsdRate * BLOCKS_PER_DAY;
@@ -1319,7 +1338,9 @@ export default function Home() {
   const chainBuyTaoPerDay = chainBuyTaoPerBlock * BLOCKS_PER_DAY;
   const chainBuyUsdPerDay = chainBuyTaoPerDay * taoUsdRate;
   const minerLiquidationTaoPerDay = minerLiquidation.minerTao * BLOCKS_PER_DAY;
-  const netBuyTaoPerBlock = chainBuyTaoPerBlock - minerLiquidation.minerTao;
+  const gammaSellTaoPerDay = gammaSell.gammaTao * BLOCKS_PER_DAY;
+  const gammaSellUsdPerDay = gammaSellTaoPerDay * taoUsdRate;
+  const netBuyTaoPerBlock = chainBuyTaoPerBlock - minerLiquidation.minerTao - gammaSell.gammaTao;
   const netBuyTaoPerDay = netBuyTaoPerBlock * BLOCKS_PER_DAY;
   const netBuyUsdPerDay = netBuyTaoPerDay * taoUsdRate;
   const chainBuyShare = taoPerBlock > 0 ? chainBuyTaoPerBlock / taoPerBlock : 0;
@@ -1356,6 +1377,7 @@ export default function Home() {
       spotPrice: selectedSubnet.spotPrice,
       minerShare,
       minerBurn: burn,
+      gammaShare,
       recycleShare: effectiveMaturityRecycle,
       regime: maturityRegime,
       targetRootProportion: maturityTargetPct / 100,
@@ -1383,6 +1405,7 @@ export default function Home() {
             spotPrice: subnet.spotPrice,
             minerShare: resolveMinerShare(subnet.minerShare, MINER_FRACTION),
             minerBurn: subnet.minerBurned,
+            gammaShare: resolveGammaShare(subnet.gammaShare, 0),
             recycleShare: subnet.recycleShare ?? 0,
             regime: disabled ? "alpha-out-only" : "active",
             targetRootProportion: networkMatureRootProp,
@@ -1409,7 +1432,7 @@ export default function Home() {
     ? Math.min(1, Math.max(0, rawCrossoverRatio))
     : null;
   const scenarioNetPositiveRootProp = rawCrossoverRatio !== null
-    ? rawCrossoverRatio - minerShare * (1 - burn)
+    ? rawCrossoverRatio - minerShare * (1 - burn) - gammaShare
     : null;
   const crossoverTargetPct = scenarioCrossoverRootProp !== null && scenarioCrossoverRootProp < 0.999
     ? Math.min(80, Math.max(5, Number((scenarioCrossoverRootProp * 100).toFixed(1))))
@@ -1464,10 +1487,14 @@ export default function Home() {
     selectedSubnet.rootProportion,
     BLOCKS_PER_DAY,
   );
-  const referenceNetBuyTaoPerDay = chainBuyTaoPerDay - referenceSplitBreakdown.minerPostBurnTaoPerDay;
+  const referenceNetBuyTaoPerDay = chainBuyTaoPerDay
+    - referenceSplitBreakdown.minerPostBurnTaoPerDay
+    - referenceSplitBreakdown.gammaSlotTaoPerDay;
   const netBuyDeltaTaoPerDay = netBuyTaoPerDay - referenceNetBuyTaoPerDay;
   const netBuyDeltaUsdPerDay = netBuyDeltaTaoPerDay * taoUsdRate;
   const minerDeltaTaoPerDay = activeSplitBreakdown.minerPostBurnTaoPerDay - referenceSplitBreakdown.minerPostBurnTaoPerDay;
+  const gammaDeltaTaoPerDay = activeSplitBreakdown.gammaSlotTaoPerDay - referenceSplitBreakdown.gammaSlotTaoPerDay;
+  const totalProtocolSellDeltaTaoPerDay = activeSplitBreakdown.totalProtocolSellTaoPerDay - referenceSplitBreakdown.totalProtocolSellTaoPerDay;
   const ownerDeltaTaoPerDay = activeSplitBreakdown.ownerTaoPerDay - referenceSplitBreakdown.ownerTaoPerDay;
   const alphaValDeltaTaoPerDay = activeSplitBreakdown.alphaValidatorTaoPerDay - referenceSplitBreakdown.alphaValidatorTaoPerDay;
   const burnRecycleTaoPerDay = activeSplitBreakdown.burnSlotTaoPerDay + activeSplitBreakdown.recycleSlotTaoPerDay;
@@ -1558,7 +1585,7 @@ export default function Home() {
       <header className="hero">
         <div className="eyebrow">BITTENSOR EMISSIONS LAB / 01</div>
         <h1>See where emission<br /><em>value diverges.</em></h1>
-        <p>Model how miner burn reshapes a subnet&apos;s TAO allocation, miner value, capped liquidity injection and chain-buy surplus — using one coherent TaoStats snapshot when connected. Calculations focus solely on miner emission liquidation and exclude other factors such as owner emission allocation and validator emission allocation.</p>
+        <p>Model how miner burn, eTAO splits and outgoing Gamma emission reshape a subnet&apos;s TAO allocation, miner value, capped liquidity injection and chain-buy surplus — using one coherent TaoStats snapshot when connected. Calculations focus on miner emission liquidation and chain-executed Gamma emission sells, excluding other factors such as owner emission allocation and validator emission allocation.</p>
       </header>
 
       <section className="selector-band is-primary-selector" aria-label="Choose a subnet">
@@ -2027,7 +2054,7 @@ export default function Home() {
                     {scenarioCrossoverRootProp === null
                       ? "Needs positive TAO emission"
                       : scenarioNetPositiveRootProp !== null && scenarioNetPositiveRootProp >= 0.05
-                        ? `Gross buybacks < ${(scenarioCrossoverRootProp * 100).toFixed(1)}% · Net buy > miner sell < ${(Math.min(1, scenarioNetPositiveRootProp) * 100).toFixed(1)}%`
+                        ? `Gross buybacks < ${(scenarioCrossoverRootProp * 100).toFixed(1)}% · Net buy > ${gammaShare > 0 ? "miner + gamma" : "miner"} sell < ${(Math.min(1, scenarioNetPositiveRootProp) * 100).toFixed(1)}%`
                         : `LP cap binds below ${(scenarioCrossoverRootProp * 100).toFixed(1)}% root_prop`}
                   </small>
                 </article>
@@ -2179,6 +2206,7 @@ export default function Home() {
                 chartMode={maturityChartMode}
                 horizonDays={maturityHorizonDays}
                 minerLiquidationTaoPerDay={minerLiquidationTaoPerDay}
+                gammaSellTaoPerDay={gammaSellTaoPerDay}
                 scrubIndex={maturityScrubIndex}
                 onScrubIndex={setMaturityScrubIndex}
               />
@@ -2534,7 +2562,7 @@ export default function Home() {
                 }
               }}
             />
-            Model emission weight split (owner / validator / miner / burn / recycle)
+            Model emission weight split (owner / validator / miner / burn / recycle / gamma)
             <em className="ownership-tag is-owner">Subnet owner controlled</em>
           </label>
           <span className="split-summary">
@@ -2543,7 +2571,7 @@ export default function Home() {
             {activeWeights.gamma > 0.0005 && ` · Gamma ${(activeWeights.gamma * 100).toFixed(1)}%`}
           </span>
         </div>
-        <p>Directly settable by the subnet owner on-chain (within Bittensor&apos;s v1 caps) away from the historical 18 / 41 / 41 alpha split. Lock any slot(s) to hold them fixed while dialing paired values. Changing emission weights updates miner liquidation, net chain-buy pressure (section 01), and gross gap (section 03) without changing current-block pool TAO or price-neutral LP (section 02).</p>
+        <p>Directly settable by the subnet owner on-chain (within Bittensor&apos;s eTAO caps, adjustable every 360 blocks since v494) away from the historical 18 / 41 / 41 alpha split. Outgoing Gamma emission is auto-sold by the chain on this subnet&apos;s AMM at epoch to buy &amp; burn target-subnet alpha. Lock any slot(s) to hold them fixed while dialing paired values. Changing emission weights updates miner liquidation, Gamma auto-sells, net chain-buy pressure (section 01), and gross gap (section 03) without changing current-block pool TAO or price-neutral LP (section 02).</p>
 
         <div
           className="split-bar"
@@ -2574,6 +2602,7 @@ export default function Home() {
               <button type="button" className="price-reset" onClick={() => applySplitPreset("historical")}>Historical 18 / 41 / 41</button>
               <button type="button" className="price-reset" onClick={() => applySplitPreset("min-miner")}>Min miner (33% floor)</button>
               <button type="button" className="price-reset" onClick={() => applySplitPreset("max-burn")}>Max burn (33% cap)</button>
+              <button type="button" className="price-reset" onClick={() => applySplitPreset("gamma-10")}>10% Gamma</button>
               {lockedSlots.length > 0 && (
                 <button type="button" className="price-reset" onClick={() => setLockedSlots([])}>Unlock all ({lockedSlots.length})</button>
               )}
@@ -2643,17 +2672,30 @@ export default function Home() {
               onToggleLock={() => toggleSlotLock("recycle")}
               onChange={(percent) => updateSplitSlot("recycle", percent)}
             />
+
+            <SplitSlotControl
+              label="Gamma emission slot"
+              valuePercent={activeWeights.gamma * 100}
+              minPercent={0}
+              maxPercent={Number((splitBounds.gamma.max * 100).toFixed(1))}
+              ruleText={splitValidation.minGammaTargets > 1
+                ? `Requires ≥ ${splitValidation.minGammaTargets} whitelisted targets (≤ 10.0% cap each) · chain auto-sells α at epoch`
+                : `≤ 10.0% per target subnet (up to 16 targets) · chain auto-sells α on AMM at epoch to buy target Gamma`}
+              locked={lockedSlots.includes("gamma")}
+              onToggleLock={() => toggleSlotLock("gamma")}
+              onChange={(percent) => updateSplitSlot("gamma", percent)}
+            />
           </div>
 
           <p className="split-burn-note">
-            Tip: click <strong>Lock</strong> on one or more slots (or type exact percentages) to trade off specific pairs without other slots drifting. Neither Alpha burn nor Alpha recycle changes current-block price-neutral LP (<code>tao_in</code> / <code>α_in</code>) or TAO emission share (<code>1 − MinerBurned</code>); over time, <code>recycle</code> slows <code>alpha_issuance</code> growth and keeps <code>root_proportion</code> slightly higher than <code>burn</code>.
+            Tip: click <strong>Lock</strong> on one or more slots (or type exact percentages) to trade off specific pairs without other slots drifting. Neither Alpha burn, Alpha recycle, nor Gamma changes current-block price-neutral LP (<code>tao_in</code> / <code>α_in</code>) or TAO emission share (<code>1 − MinerBurned</code>). Over time, <code>recycle</code> slows <code>alpha_issuance</code> growth, while <code>burn</code> and <code>gamma</code> stay counted in <code>alpha_issuance</code> — and outgoing <code>gamma</code> is automatically sold on this subnet&apos;s AMM at epoch to buy &amp; burn target-subnet alpha.
           </p>
 
           <div className={`split-status ${splitValidation.valid ? "is-valid" : "is-invalid"}`} role="status">
             <strong>{splitValidation.valid ? "CHAIN-VALID V1 SPLIT" : "CHAIN CAP VIOLATION"}</strong>
             <span>
               {splitValidation.valid
-                ? `Sum ${(splitValidation.sum * 100).toFixed(1)}% · Burn+Recycle ${((activeWeights.burn + activeWeights.recycle) * 100).toFixed(1)}% / 33.0% cap · Root baseline r = ${(splitValidation.rootBaselineShare * 100).toFixed(2)}%`
+                ? `Sum ${(splitValidation.sum * 100).toFixed(1)}% · Burn+Recycle ${((activeWeights.burn + activeWeights.recycle) * 100).toFixed(1)}% / 33.0% cap${activeWeights.gamma > 0.0005 ? ` · Gamma ${(activeWeights.gamma * 100).toFixed(1)}% (${splitValidation.minGammaTargets > 1 ? `≥ ${splitValidation.minGammaTargets} targets` : "≤ 10% single-target cap"})` : ""} · Root baseline r = ${(splitValidation.rootBaselineShare * 100).toFixed(2)}%`
                 : splitValidation.errors.join(" ")}
             </span>
           </div>
@@ -2668,6 +2710,16 @@ export default function Home() {
               <span>MINER / DAY (POST-BURN)</span>
               <b>{compactTao(activeSplitBreakdown.minerPostBurnTaoPerDay)}</b>
               <small>{(activeWeights.miner * 100).toFixed(1)}% · Δ {compactSignedTao(minerDeltaTaoPerDay)}</small>
+            </article>
+            <article>
+              <span>GAMMA SELL / DAY (CHAIN-AUTO)</span>
+              <b className={activeSplitBreakdown.gammaSlotTaoPerDay > 0 ? "is-gamma" : ""}>{compactLiquidationTao(activeSplitBreakdown.gammaSlotTaoPerDay)}</b>
+              <small>{(activeWeights.gamma * 100).toFixed(1)}% · Δ {compactSignedTao(gammaDeltaTaoPerDay)} ({compactUsd(activeSplitBreakdown.gammaSlotUsdPerDay)})</small>
+            </article>
+            <article>
+              <span>TOTAL MODELED SELL / DAY</span>
+              <b>{compactLiquidationTao(activeSplitBreakdown.totalProtocolSellTaoPerDay)}</b>
+              <small>Miner + Gamma · Δ {compactSignedTao(totalProtocolSellDeltaTaoPerDay)}</small>
             </article>
             <article>
               <span>OWNER / DAY</span>
@@ -2698,7 +2750,9 @@ export default function Home() {
           <div>
             <span className="section-index">01</span>
             <h2>Net chain-buy pressure</h2>
-            <p>Gross chain-buy TAO − 100% miner-emission liquidation · τ / day</p>
+            <p>{gammaShare > 0
+              ? "Gross chain-buy TAO − 100% miner liquidation − chain-executed Gamma emission sell · τ / day"
+              : "Gross chain-buy TAO − 100% miner-emission liquidation · τ / day"}</p>
           </div>
           <div className={`cap-badge ${emissionsCurrentlyOff ? "" : netBuyTaoPerBlock > 0 ? "is-buying" : netBuyTaoPerBlock < 0 ? "is-selling" : ""}`}>
             {emissionsCurrentlyOff
@@ -2750,7 +2804,9 @@ export default function Home() {
                 <b>{compactSignedTao(netBuyTaoPerDay)}</b>
                 <strong>{compactUsd(netBuyUsdPerDay)}</strong>
               </div>
-              <small>Gross chain buys − 100% miner liquidation · {compactSignedFixedTao(netBuyTaoPerBlock)} / block</small>
+              <small>{gammaShare > 0
+                ? `Gross chain buys − miner sell − Gamma auto-sell (${compactTao(gammaSellTaoPerDay)}/d) · ${compactSignedFixedTao(netBuyTaoPerBlock)} / block`
+                : `Gross chain buys − 100% miner liquidation · ${compactSignedFixedTao(netBuyTaoPerBlock)} / block`}</small>
             </div>
             <div
               className="routing-meter"
@@ -2768,11 +2824,12 @@ export default function Home() {
               <div><span>MINER LIQUIDATION / DAY</span><b>{compactLiquidationTao(minerLiquidationTaoPerDay)}</b></div>
               <div><span>GROSS CHAIN BUY VALUE / DAY</span><b>{compactUnsignedUsd(chainBuyUsdPerDay)}</b></div>
               <div><span>MINER LIQUIDATION VALUE / DAY</span><b>{compactLiquidationUsd(minerUsd)}</b></div>
+              <div><span>GAMMA EMISSION SELL / DAY</span><b>{gammaShare > 0 ? `${compactLiquidationTao(gammaSellTaoPerDay)} (${(gammaShare * 100).toFixed(1)}%)` : "0.00000 τ (0.0%)"}</b></div>
               <div><span>MINER EMISSION SHARE</span><b>{(minerShare * 100).toFixed(1)}%</b></div>
               <div><span>TOTAL TAO ALLOCATION / DAY</span><b>{compactTao(totalTaoPerDay)}</b></div>
               <div><span>PRICE-NEUTRAL LP TAO / DAY</span><b>{compactTao(liquidityTaoPerDay)}</b></div>
             </div>
-            <p className="cap-note">The LP portion is paired with newly minted α_in. Net pressure assumes miners immediately liquidate 100% of their post-burn alpha emission ({(minerShare * 100).toFixed(1)}% miner slot) at the displayed spot price, and ignores other factors such as owner and validator emission allocations.</p>
+            <p className="cap-note">The LP portion is paired with newly minted α_in. Net pressure subtracts 100% liquidation of post-burn miner alpha ({(minerShare * 100).toFixed(1)}% miner slot){gammaShare > 0 ? ` plus chain-executed outgoing Gamma emission sells (${(gammaShare * 100).toFixed(1)}% Gamma slot, ${compactLiquidationUsd(gammaSellUsdPerDay)}/day swapped to buy & burn target-subnet alpha at epoch)` : " and any chain-executed outgoing Gamma emission sell"} at spot, while ignoring owner and validator emission allocations.</p>
             <details className="lp-helper">
               <summary>Why LP TAO is fixed &amp; how owners reduce it</summary>
               <p>
@@ -2939,8 +2996,8 @@ export default function Home() {
           </article>
           <article>
             <span>05 · NET PRESSURE</span>
-            <code>tao_net = tao_buy − (miner α × price)</code>
-            <p>Section one shows the market-impact view by subtracting 100% liquidation of each subnet&apos;s post-burn miner slot (default 41%, or the subnet&apos;s live emission weight) from chain buys, while excluding other factors such as owner and validator emission allocations.</p>
+            <code>tao_net = tao_buy − (miner α + gamma α) × price</code>
+            <p>Section one shows the market-impact view by subtracting 100% liquidation of each subnet&apos;s post-burn miner slot plus any chain-executed outgoing Gamma emission sell (swapped for TAO on the subnet&apos;s AMM at epoch to buy &amp; burn target-subnet alpha) from chain buys, while excluding owner and validator emission allocations.</p>
           </article>
           <article>
             <span>06 · RECONCILIATION</span>
