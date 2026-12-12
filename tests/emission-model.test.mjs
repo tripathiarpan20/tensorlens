@@ -753,4 +753,21 @@ test("outgoing Gamma emission models chain-executed AMM sells, editable split sl
   assert.ok(
     Math.abs((noGammaProj.targetNetBuyTaoPerDay - withGammaProj.targetNetBuyTaoPerDay) - (7200 * 0.0283 * 0.10)) < 1e-6,
   );
+
+  // Halving-aware sell series: crossing 10.5M alpha halves sellTaoPerDay (miner + gamma) by 50%.
+  const sn3Proj = projectRootPropMaturity({
+    currentAlpha: sn3.totalAlpha,
+    currentRootProportion: sn3.rootProportion,
+    rootStakeWeight: x,
+    taoPerBlock: 70.27 / 7200,
+    spotPrice: sn3.spotPrice,
+    minerShare: sn3.minerShare,
+    minerBurn: sn3.minerBurned,
+    gammaShare: sn3.gammaShare,
+    horizonDays: 1095,
+  });
+  const preHalving = sn3Proj.series[0];
+  const postHalving = sn3Proj.series.find((pt) => pt.totalAlpha >= 10_500_000);
+  assert.ok(postHalving, "expected SN3 3Y maturity trajectory to cross the 10.5M alpha halving");
+  assert.ok(Math.abs(postHalving.sellTaoPerDay - preHalving.sellTaoPerDay * 0.5) < 1e-6);
 });

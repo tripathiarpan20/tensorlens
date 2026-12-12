@@ -160,6 +160,12 @@ function formatMaturityDuration(days: number | null) {
   return `${(days / 365.25).toFixed(1)} yr (${Math.round(days)}d)`;
 }
 
+function formatGammaOptionTag(gammaShare?: number) {
+  if (typeof gammaShare !== "number" || !Number.isFinite(gammaShare) || gammaShare <= 0.0005) return "";
+  const pct = gammaShare * 100;
+  return ` · γ ${pct < 1 ? pct.toFixed(1) : Number(pct.toFixed(1))}%`;
+}
+
 function disabledSubnetOptionLabel(subnet: ModeledSubnetPoint, alphaRank?: number) {
   const status = getSubnetEmissionStatus(subnet);
   const tag = status === "startup"
@@ -168,7 +174,8 @@ function disabledSubnetOptionLabel(subnet: ModeledSubnetPoint, alphaRank?: numbe
       ? "Inactive · Emissions off"
       : "Emissions off";
   const rankTag = alphaRank !== undefined ? ` · #${alphaRank} (${subnet.spotPrice.toFixed(4)} τ)` : "";
-  return `SN${subnet.netuid} · ${subnet.name} · ${tag}${rankTag} · ${(subnet.rootProportion * 100).toFixed(1)}% root_prop`;
+  const gammaTag = formatGammaOptionTag(subnet.gammaShare);
+  return `SN${subnet.netuid} · ${subnet.name} · ${tag}${rankTag}${gammaTag} · ${(subnet.rootProportion * 100).toFixed(1)}% root_prop`;
 }
 
 function formatMaturityEta(days: number | null) {
@@ -249,12 +256,11 @@ function MaturityTrajectoryCanvas({
     const baseline = projection.alphaOutOnlySeries;
     if (!series.length) return;
 
-    const totalProtocolSellTaoPerDay = minerLiquidationTaoPerDay + gammaSellTaoPerDay;
     const maxTaoY = chartMode === "routing"
       ? Math.max(
         1,
-        totalProtocolSellTaoPerDay * 1.15,
-        ...series.map((p) => Math.max(p.lpCeilingTaoPerDay, p.lpTaoPerDay, p.chainBuyTaoPerDay) * 1.12),
+        (minerLiquidationTaoPerDay + gammaSellTaoPerDay) * 1.15,
+        ...series.map((p) => Math.max(p.lpCeilingTaoPerDay, p.lpTaoPerDay, p.chainBuyTaoPerDay, p.sellTaoPerDay) * 1.12),
       )
       : 1;
     const yForValue = (value: number) => {
@@ -435,24 +441,36 @@ function MaturityTrajectoryCanvas({
         ctx.stroke();
       }
     } else {
-      // Routing view: LP TAO/day vs Chain-Buy TAO/day + Miner & Gamma Sell reference
-      const sellY = yForValue(totalProtocolSellTaoPerDay);
-      ctx.save();
-      ctx.setLineDash([5, 4]);
-      ctx.strokeStyle = "rgba(255,63,145,.8)";
-      ctx.lineWidth = 1.3;
-      ctx.beginPath();
-      ctx.moveTo(pad.left, sellY);
-      ctx.lineTo(pad.left + plotW, sellY);
-      ctx.stroke();
-      ctx.restore();
+      // Routing view: LP TAO/day vs Chain-Buy TAO/day + halving-aware Miner & Gamma Sell curve
+      const sellPts = series.map((p) => ({ x: xForDay(p.day), y: yForValue(p.sellTaoPerDay) }));
+      drawSeries(sellPts, "rgba(255,63,145,.85)", 1.5, true, false);
+      const startSell = series[0]?.sellTaoPerDay ?? (minerLiquidationTaoPerDay + gammaSellTaoPerDay);
+      const endSell = series.at(-1)?.sellTaoPerDay ?? startSell;
+      const sellStepped = Math.abs(startSell - endSell) > 1e-4;
+      const sellPrefix = gammaSellTaoPerDay > 1e-6 ? "MINER + GAMMA SELL" : "MINER SELL";
       ctx.fillStyle = "#ff619f";
-      ctx.textAlign = "right";
       ctx.textBaseline = "bottom";
-      const sellLabel = gammaSellTaoPerDay > 1e-6
-        ? `MINER + GAMMA SELL ${compactTao(totalProtocolSellTaoPerDay)}/D`
-        : `MINER SELL ${compactTao(minerLiquidationTaoPerDay)}/D`;
-      ctx.fillText(sellLabel, pad.left + plotW - 6, sellY - 4);
+      if (sellStepped) {
+        ctx.textAlign = "left";
+        ctx.fillText(
+          `${sellPrefix} ${compactTao(startSell)}/D`,
+          pad.left + 8,
+          Math.max(pad.top + 14, yForValue(startSell) - 4),
+        );
+        ctx.textAlign = "right";
+        ctx.fillText(
+          `POST-HALVING ${compactTao(endSell)}/D`,
+          pad.left + plotW - 6,
+          Math.max(pad.top + 14, yForValue(endSell) - 4),
+        );
+      } else {
+        ctx.textAlign = "right";
+        ctx.fillText(
+          `${sellPrefix} ${compactTao(endSell)}/D`,
+          pad.left + plotW - 6,
+          Math.max(pad.top + 14, yForValue(endSell) - 4),
+        );
+      }
 
       if (regime === "alpha-out-only") {
         // In alpha-out-only (0% TAO emission / 100% burn or disabled), actual LP & chain-buy TAO are 0;
@@ -1282,6 +1300,7 @@ export default function Home() {
       ));
     }
   };
+  const [apiDockOpen, setApiDockOpen] = useState(false);
   const [apiKey, setApiKey] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
   const [apiKeyStatus, setApiKeyStatus] = useState<"idle" | "loading" | "live" | "invalid">("idle");
@@ -1652,9 +1671,10 @@ export default function Home() {
                   <optgroup label={`Emissions enabled (${sortedEnabledSubnets.length})`}>
                     {sortedEnabledSubnets.map((subnet) => {
                       const rank = alphaPriceRanks.get(subnet.netuid);
+                      const gammaTag = formatGammaOptionTag(subnet.gammaShare);
                       return (
                         <option value={subnet.netuid} key={subnet.netuid}>
-                          SN{subnet.netuid} · {subnet.name}{rank !== undefined ? ` · #${rank} (${subnet.spotPrice.toFixed(4)} τ)` : ""}
+                          SN{subnet.netuid} · {subnet.name}{rank !== undefined ? ` · #${rank} (${subnet.spotPrice.toFixed(4)} τ)` : ""}{gammaTag}
                         </option>
                       );
                     })}
@@ -1662,9 +1682,10 @@ export default function Home() {
                 )
                 : sortedEnabledSubnets.map((subnet) => {
                   const rank = alphaPriceRanks.get(subnet.netuid);
+                  const gammaTag = formatGammaOptionTag(subnet.gammaShare);
                   return (
                     <option value={subnet.netuid} key={subnet.netuid}>
-                      SN{subnet.netuid} · {subnet.name}{rank !== undefined ? ` · #${rank} (${subnet.spotPrice.toFixed(4)} τ)` : ""}
+                      SN{subnet.netuid} · {subnet.name}{rank !== undefined ? ` · #${rank} (${subnet.spotPrice.toFixed(4)} τ)` : ""}{gammaTag}
                     </option>
                   );
                 })
@@ -2362,8 +2383,8 @@ export default function Home() {
                       <b>{(scrubbedPoint.rootProportion * 100).toFixed(2)}%</b>
                       <small>
                         {maturityRegime === "alpha-out-only"
-                          ? `${(scrubbedPoint.totalAlpha / 1_000_000).toFixed(2)}M α · 0 τ/d TAO inflow · future LP ceiling ${compactTao(scrubbedPoint.lpCeilingTaoPerDay)}/d · Root vali ${(scrubbedPoint.rootValidatorShare * 100).toFixed(2)}%`
-                          : `${(scrubbedPoint.totalAlpha / 1_000_000).toFixed(2)}M α · LP ${compactTao(scrubbedPoint.lpTaoPerDay)}/d · Buy ${compactTao(scrubbedPoint.chainBuyTaoPerDay)}/d · Root vali ${(scrubbedPoint.rootValidatorShare * 100).toFixed(2)}%`}
+                          ? `${(scrubbedPoint.totalAlpha / 1_000_000).toFixed(2)}M α · 0 τ/d TAO inflow · future LP ceiling ${compactTao(scrubbedPoint.lpCeilingTaoPerDay)}/d · Sell ${compactTao(scrubbedPoint.sellTaoPerDay)}/d · Root vali ${(scrubbedPoint.rootValidatorShare * 100).toFixed(2)}%`
+                          : `${(scrubbedPoint.totalAlpha / 1_000_000).toFixed(2)}M α · LP ${compactTao(scrubbedPoint.lpTaoPerDay)}/d · Buy ${compactTao(scrubbedPoint.chainBuyTaoPerDay)}/d · Sell ${compactTao(scrubbedPoint.sellTaoPerDay)}/d · Root vali ${(scrubbedPoint.rootValidatorShare * 100).toFixed(2)}%`}
                       </small>
                     </>
                   ) : (
@@ -2571,7 +2592,7 @@ export default function Home() {
             {activeWeights.gamma > 0.0005 && ` · Gamma ${(activeWeights.gamma * 100).toFixed(1)}%`}
           </span>
         </div>
-        <p>Directly settable by the subnet owner on-chain (within Bittensor&apos;s eTAO caps, adjustable every 360 blocks since v494) away from the historical 18 / 41 / 41 alpha split. Outgoing Gamma emission is auto-sold by the chain on this subnet&apos;s AMM at epoch to buy &amp; burn target-subnet alpha. Lock any slot(s) to hold them fixed while dialing paired values. Changing emission weights updates miner liquidation, Gamma auto-sells, net chain-buy pressure (section 01), and gross gap (section 03) without changing current-block pool TAO or price-neutral LP (section 02).</p>
+        <p>Directly settable by the subnet owner on-chain (within Bittensor&apos;s eTAO caps, adjustable every 360 blocks since v494) away from the historical 18 / 41 / 41 alpha split. Outgoing Gamma emission is auto-sold by the chain on this subnet&apos;s AMM at epoch to buy &amp; burn target-subnet alpha. Lock any slot(s) to hold them fixed while dialing paired values. Changing emission weights updates miner liquidation, Gamma auto-sells, and net chain-buy pressure (section 01), while miner-slot changes also update gross gap (section 03) without changing current-block pool TAO or price-neutral LP (section 02).</p>
 
         <div
           className="split-bar"
@@ -2714,12 +2735,12 @@ export default function Home() {
             <article>
               <span>GAMMA SELL / DAY (CHAIN-AUTO)</span>
               <b className={activeSplitBreakdown.gammaSlotTaoPerDay > 0 ? "is-gamma" : ""}>{compactLiquidationTao(activeSplitBreakdown.gammaSlotTaoPerDay)}</b>
-              <small>{(activeWeights.gamma * 100).toFixed(1)}% · Δ {compactSignedTao(gammaDeltaTaoPerDay)} ({compactUsd(activeSplitBreakdown.gammaSlotUsdPerDay)})</small>
+              <small>{(activeWeights.gamma * 100).toFixed(1)}% ({compactLiquidationUsd(activeSplitBreakdown.gammaSlotUsdPerDay)}) · Δ {compactSignedTao(gammaDeltaTaoPerDay)}</small>
             </article>
             <article>
               <span>TOTAL MODELED SELL / DAY</span>
               <b>{compactLiquidationTao(activeSplitBreakdown.totalProtocolSellTaoPerDay)}</b>
-              <small>Miner + Gamma · Δ {compactSignedTao(totalProtocolSellDeltaTaoPerDay)}</small>
+              <small>Miner + Gamma ({compactLiquidationUsd(activeSplitBreakdown.totalProtocolSellUsdPerDay)}) · Δ {compactSignedTao(totalProtocolSellDeltaTaoPerDay)}</small>
             </article>
             <article>
               <span>OWNER / DAY</span>
@@ -2824,8 +2845,10 @@ export default function Home() {
               <div><span>MINER LIQUIDATION / DAY</span><b>{compactLiquidationTao(minerLiquidationTaoPerDay)}</b></div>
               <div><span>GROSS CHAIN BUY VALUE / DAY</span><b>{compactUnsignedUsd(chainBuyUsdPerDay)}</b></div>
               <div><span>MINER LIQUIDATION VALUE / DAY</span><b>{compactLiquidationUsd(minerUsd)}</b></div>
-              <div><span>GAMMA EMISSION SELL / DAY</span><b>{gammaShare > 0 ? `${compactLiquidationTao(gammaSellTaoPerDay)} (${(gammaShare * 100).toFixed(1)}%)` : "0.00000 τ (0.0%)"}</b></div>
+              <div><span>GAMMA EMISSION SELL / DAY</span><b>{compactLiquidationTao(gammaSellTaoPerDay)}</b></div>
+              {gammaShare > 0 && <div><span>GAMMA SELL VALUE / DAY</span><b>{compactLiquidationUsd(gammaSellUsdPerDay)}</b></div>}
               <div><span>MINER EMISSION SHARE</span><b>{(minerShare * 100).toFixed(1)}%</b></div>
+              <div><span>GAMMA EMISSION SHARE</span><b>{(gammaShare * 100).toFixed(1)}%</b></div>
               <div><span>TOTAL TAO ALLOCATION / DAY</span><b>{compactTao(totalTaoPerDay)}</b></div>
               <div><span>PRICE-NEUTRAL LP TAO / DAY</span><b>{compactTao(liquidityTaoPerDay)}</b></div>
             </div>
@@ -2843,6 +2866,7 @@ export default function Home() {
                 <li><strong>Prefer <code>burn</code> over <code>recycle</code>:</strong> burned α stays in <code>alpha_issuance</code> so <code>root_prop</code> (and LP TAO) decays as fast as possible; recycled α slows that decay.</li>
                 <li><strong>Keep Miner burn (<code>MinerBurned</code>) at 0% above cap:</strong> LP absorbs the first {compactTao(lpMaturity.maxLpTaoPerDay)}/day; 100% of additional TAO emission becomes Gross Chain Buys.</li>
                 <li><strong>Lower the <code>miner</code> slot toward 33%:</strong> doesn&apos;t shrink today&apos;s LP cap, but cuts miner sell pressure without losing TAO emission share.</li>
+                <li><strong>Watch outgoing <code>gamma</code> emission:</strong> every % routed to Gamma stays in <code>alpha_issuance</code>, but is auto-sold by the chain on your AMM at epoch — offsetting Gross Chain Buys 1-for-1 alongside miner selling.</li>
               </ul>
             </details>
           </aside>
@@ -2904,7 +2928,9 @@ export default function Home() {
         </div>
         <div className="model-clarifier" role="note">
           <strong>NOT NET MARKET PRESSURE</strong>
-          <span>This gross figure counts price-neutral LP TAO alongside chain buys.</span>
+          <span>{gammaShare > 0
+            ? `This gross figure counts price-neutral LP TAO alongside chain buys and excludes ${compactLiquidationUsd(gammaSellUsdPerDay)}/day of outgoing Gamma auto-sells.`
+            : "This gross figure counts price-neutral LP TAO alongside chain buys and excludes outgoing Gamma emission sells."}</span>
           <a href="#chain-buys">See the real net buy/sell pressure in section 01 ↑</a>
         </div>
         <div className="workspace-grid">
@@ -3036,41 +3062,79 @@ export default function Home() {
         </div>
       </footer>
 
-      <aside className="api-key-dock" aria-label="TaoStats API key">
-        <div className="api-key-title">
-          <div><span className="pulse" /> TAOSTATS CONNECTION</div>
-          <small>LOCAL SESSION</small>
-        </div>
-        <label htmlFor="taostats-api-key">API key</label>
-        <div className="api-key-input">
-          <input
-            id="taostats-api-key"
-            type={showApiKey ? "text" : "password"}
-            value={apiKey}
-            onChange={(event) => {
-              setApiKey(event.target.value);
-              setApiKeyStatus("idle");
-              setApiKeyMessage("");
-            }}
-            placeholder="tao-••••••••:••••••••"
-            autoComplete="off"
-            spellCheck={false}
-          />
-          <button type="button" onClick={() => setShowApiKey((visible) => !visible)} aria-pressed={showApiKey}>
-            {showApiKey ? "Hide" : "Show"}
+      <aside className={`api-key-dock ${apiDockOpen ? "is-open" : "is-collapsed"}`} aria-label="TaoStats API key">
+        {apiDockOpen ? (
+          <>
+            <div className="api-key-title">
+              <div><span className="pulse" /> TAOSTATS CONNECTION</div>
+              <div className="api-key-title-right">
+                <small>{snapshot ? "LIVE" : "LOCAL SESSION"}</small>
+                <button
+                  type="button"
+                  className="api-dock-toggle"
+                  onClick={() => setApiDockOpen(false)}
+                  aria-expanded="true"
+                  aria-controls="taostats-dock-body"
+                  aria-label="Minimize TaoStats connection panel"
+                >
+                  Hide
+                </button>
+              </div>
+            </div>
+            <div id="taostats-dock-body">
+              <label htmlFor="taostats-api-key">API key</label>
+              <div className="api-key-input">
+                <input
+                  id="taostats-api-key"
+                  type={showApiKey ? "text" : "password"}
+                  value={apiKey}
+                  onChange={(event) => {
+                    setApiKey(event.target.value);
+                    setApiKeyStatus("idle");
+                    setApiKeyMessage("");
+                  }}
+                  placeholder="tao-••••••••:••••••••"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <button type="button" onClick={() => setShowApiKey((visible) => !visible)} aria-pressed={showApiKey}>
+                  {showApiKey ? "Hide" : "Show"}
+                </button>
+              </div>
+              <div className="api-key-actions">
+                <p className={`api-key-status ${apiKeyStatus}`} aria-live="polite">
+                  {apiKeyStatus === "loading" && "Loading live TaoStats feeds…"}
+                  {apiKeyStatus === "live" && snapshot && `Live · blocks ${snapshot.blockMin.toLocaleString()}–${snapshot.blockMax.toLocaleString()}`}
+                  {apiKeyStatus === "invalid" && (apiKeyMessage || "Key invalid or TaoStats unreachable")}
+                  {apiKeyStatus === "idle" && (snapshot ? "Snapshot retained · reload to refresh" : "Held in memory only · never stored")}
+                </p>
+                <button type="button" className="verify-key" onClick={loadLiveSnapshot} disabled={!apiKey.trim() || apiKeyStatus === "loading"}>
+                  {snapshot ? "Refresh live" : "Load live"}
+                </button>
+              </div>
+            </div>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="api-dock-pill"
+            onClick={() => setApiDockOpen(true)}
+            aria-expanded="false"
+            aria-controls="taostats-dock-body"
+          >
+            <span className="api-dock-pill-left">
+              <span className="pulse" />
+              <span>TAOSTATS CONNECTION</span>
+            </span>
+            <small className={snapshot ? "is-live" : ""}>
+              {apiKeyStatus === "loading"
+                ? "LOADING…"
+                : snapshot
+                  ? "LIVE · REFRESH"
+                  : "CONNECT ↗"}
+            </small>
           </button>
-        </div>
-        <div className="api-key-actions">
-          <p className={`api-key-status ${apiKeyStatus}`} aria-live="polite">
-            {apiKeyStatus === "loading" && "Loading live TaoStats feeds…"}
-            {apiKeyStatus === "live" && snapshot && `Live · blocks ${snapshot.blockMin.toLocaleString()}–${snapshot.blockMax.toLocaleString()}`}
-            {apiKeyStatus === "invalid" && (apiKeyMessage || "Key invalid or TaoStats unreachable")}
-            {apiKeyStatus === "idle" && (snapshot ? "Snapshot retained · reload to refresh" : "Held in memory only · never stored")}
-          </p>
-          <button type="button" className="verify-key" onClick={loadLiveSnapshot} disabled={!apiKey.trim() || apiKeyStatus === "loading"}>
-            {snapshot ? "Refresh live" : "Load live"}
-          </button>
-        </div>
+        )}
       </aside>
     </main>
   );
