@@ -1430,3 +1430,306 @@ export function projectRootPropMaturity(params: {
     milestones,
   };
 }
+
+// --- Conviction locks & ownership takeover risk model ---
+
+export const CONVICTION_TAKEOVER_SHARE = 0.18;
+export const CONVICTION_MIN_SUBNET_AGE_BLOCKS = 2_629_800; // 1 year (~365.25d at 12s/block)
+export const TAOSTATS_FREE_TIER_LIMIT = 5;
+export const TAOSTATS_RATE_LIMIT_WINDOW_MS = 60_000;
+
+export type ConvictionLockRow = {
+  netuid: number;
+  coldkey: string;
+  hotkey: string;
+  amountLockedAlpha: number;
+  amountTao: number;
+  convictionAlpha: number;
+  isOwnerColdkey: boolean;
+  isOwnerHotkey: boolean;
+  perpetual: boolean;
+  blockNumber: number;
+  timestamp: string;
+};
+
+export type ConvictionHotkeyRisk =
+  | "owner"
+  | "usurper-active"
+  | "usurper-maturing"
+  | "challenger-watch"
+  | "supporter";
+
+export type ConvictionHotkeyGroup = {
+  hotkey: string;
+  isOwnerHotkey: boolean;
+  hasOwnerColdkey: boolean;
+  totalConvictionAlpha: number;
+  totalLockedAlpha: number;
+  totalLockedTao: number;
+  convictionShareOfEligible: number;
+  lockedShareOfEligible: number;
+  convictionMaturityRatio: number;
+  perpetualLockedAlpha: number;
+  decayingLockedAlpha: number;
+  allPerpetual: boolean;
+  lockCount: number;
+  riskStatus: ConvictionHotkeyRisk;
+  locks: ConvictionLockRow[];
+};
+
+export type ConvictionOverallRisk = "critical" | "elevated" | "guarded" | "uncontested";
+
+export type EligibleAlphaSource = "alpha_staked" | "alpha_out_net" | "total_alpha_fallback";
+
+export type SubnetConvictionAnalysis = {
+  netuid: number;
+  eligibleAlpha: number;
+  eligibleAlphaSource: EligibleAlphaSource;
+  takeoverThresholdAlpha: number;
+  registrationBlockNumber: number | null;
+  currentBlock: number | null;
+  ageBlocks: number | null;
+  ageDays: number | null;
+  ageGatePassed: boolean | null;
+  blocksUntilAgeGate: number | null;
+  daysUntilAgeGate: number | null;
+  ownerColdkey: string | null;
+  ownerHotkey: string | null;
+  totalLockedAlpha: number;
+  totalLockedTao: number;
+  totalConvictionAlpha: number;
+  ownerTotalConvictionAlpha: number;
+  ownerTotalLockedAlpha: number;
+  ownerConvictionShare: number;
+  ownerLockedShare: number;
+  ownerLockCount: number;
+  hotkeyGroups: ConvictionHotkeyGroup[];
+  ownerGroups: ConvictionHotkeyGroup[];
+  challengerGroups: ConvictionHotkeyGroup[];
+  topChallenger: ConvictionHotkeyGroup | null;
+  topChallengerByLocked: ConvictionHotkeyGroup | null;
+  overallRisk: ConvictionOverallRisk;
+  totalLocks: number;
+};
+
+export function resolveEligibleAlphaForConviction(subnet: Pick<
+  ModeledSubnetPoint,
+  "alphaStaked" | "alphaOut" | "protocolAlpha" | "totalAlpha"
+>): { eligibleAlpha: number; source: EligibleAlphaSource } {
+  if (typeof subnet.alphaStaked === "number" && Number.isFinite(subnet.alphaStaked) && subnet.alphaStaked > 0) {
+    return { eligibleAlpha: subnet.alphaStaked, source: "alpha_staked" };
+  }
+  if (typeof subnet.alphaOut === "number" && Number.isFinite(subnet.alphaOut) && subnet.alphaOut > 0) {
+    const protocol = typeof subnet.protocolAlpha === "number" && Number.isFinite(subnet.protocolAlpha)
+      ? Math.max(0, subnet.protocolAlpha)
+      : 0;
+    const net = Math.max(0, subnet.alphaOut - protocol);
+    if (net > 0) return { eligibleAlpha: net, source: "alpha_out_net" };
+  }
+  return { eligibleAlpha: Math.max(0, subnet.totalAlpha), source: "total_alpha_fallback" };
+}
+
+export function aggregateSubnetConviction(
+  locks: ConvictionLockRow[],
+  subnet: Pick<
+    ModeledSubnetPoint,
+    "netuid" | "totalAlpha" | "alphaStaked" | "alphaOut" | "protocolAlpha" | "registrationBlockNumber" | "ownerColdkey" | "ownerHotkey"
+  >,
+  options?: {
+    currentBlock?: number | null;
+    blocksPerDay?: number;
+  },
+): SubnetConvictionAnalysis {
+  const blocksPerDay = options?.blocksPerDay ?? 7_200;
+  const { eligibleAlpha, source: eligibleAlphaSource } = resolveEligibleAlphaForConviction(subnet);
+  const takeoverThresholdAlpha = eligibleAlpha * CONVICTION_TAKEOVER_SHARE;
+
+  const regBlock = typeof subnet.registrationBlockNumber === "number"
+    && Number.isFinite(subnet.registrationBlockNumber)
+    && subnet.registrationBlockNumber >= 0
+    ? Math.trunc(subnet.registrationBlockNumber)
+    : null;
+  const maxLockBlock = locks.reduce((max, row) => Math.max(max, row.blockNumber || 0), 0);
+  const currentBlock = typeof options?.currentBlock === "number"
+    && Number.isFinite(options.currentBlock)
+    && options.currentBlock > 0
+    ? Math.max(Math.trunc(options.currentBlock), maxLockBlock)
+    : maxLockBlock > 0
+      ? maxLockBlock
+      : null;
+
+  const ageBlocks = regBlock !== null && currentBlock !== null && currentBlock >= regBlock
+    ? currentBlock - regBlock
+    : null;
+  const ageDays = ageBlocks !== null ? ageBlocks / blocksPerDay : null;
+  const ageGatePassed = ageBlocks !== null ? ageBlocks >= CONVICTION_MIN_SUBNET_AGE_BLOCKS : null;
+  const blocksUntilAgeGate = ageBlocks !== null
+    ? Math.max(0, CONVICTION_MIN_SUBNET_AGE_BLOCKS - ageBlocks)
+    : null;
+  const daysUntilAgeGate = blocksUntilAgeGate !== null ? blocksUntilAgeGate / blocksPerDay : null;
+
+  const subnetLocks = locks.filter((row) => row.netuid === subnet.netuid);
+
+  let ownerColdkey = subnet.ownerColdkey?.trim() || null;
+  let ownerHotkey = subnet.ownerHotkey?.trim() || null;
+  for (const row of subnetLocks) {
+    if (!ownerColdkey && row.isOwnerColdkey && row.coldkey) ownerColdkey = row.coldkey;
+    if (!ownerHotkey && row.isOwnerHotkey && row.hotkey) ownerHotkey = row.hotkey;
+  }
+
+  const groupMap = new Map<string, ConvictionLockRow[]>();
+  for (const row of subnetLocks) {
+    const key = row.hotkey || "unknown";
+    const list = groupMap.get(key);
+    if (list) list.push(row);
+    else groupMap.set(key, [row]);
+  }
+
+  const rawGroups = [...groupMap.entries()].map(([hotkey, groupLocks]) => {
+    const sortedLocks = [...groupLocks].sort(
+      (a, b) => b.convictionAlpha - a.convictionAlpha || b.amountLockedAlpha - a.amountLockedAlpha,
+    );
+    const totalConvictionAlpha = sortedLocks.reduce((sum, item) => sum + Math.max(0, item.convictionAlpha), 0);
+    const totalLockedAlpha = sortedLocks.reduce((sum, item) => sum + Math.max(0, item.amountLockedAlpha), 0);
+    const totalLockedTao = sortedLocks.reduce((sum, item) => sum + Math.max(0, item.amountTao), 0);
+    const perpetualLockedAlpha = sortedLocks.reduce(
+      (sum, item) => sum + (item.perpetual ? Math.max(0, item.amountLockedAlpha) : 0),
+      0,
+    );
+    const decayingLockedAlpha = Math.max(0, totalLockedAlpha - perpetualLockedAlpha);
+    const isOwnerHotkey = sortedLocks.some((item) => item.isOwnerHotkey)
+      || (ownerHotkey !== null && hotkey === ownerHotkey);
+    const hasOwnerColdkey = sortedLocks.some((item) => item.isOwnerColdkey)
+      || (ownerColdkey !== null && sortedLocks.some((item) => item.coldkey === ownerColdkey));
+    const convictionShareOfEligible = eligibleAlpha > 0 ? totalConvictionAlpha / eligibleAlpha : 0;
+    const lockedShareOfEligible = eligibleAlpha > 0 ? totalLockedAlpha / eligibleAlpha : 0;
+    const convictionMaturityRatio = totalLockedAlpha > 0
+      ? Math.min(1, totalConvictionAlpha / totalLockedAlpha)
+      : 0;
+    const allPerpetual = sortedLocks.length > 0 && sortedLocks.every((item) => item.perpetual);
+    return {
+      hotkey,
+      isOwnerHotkey,
+      hasOwnerColdkey,
+      totalConvictionAlpha,
+      totalLockedAlpha,
+      totalLockedTao,
+      convictionShareOfEligible,
+      lockedShareOfEligible,
+      convictionMaturityRatio,
+      perpetualLockedAlpha,
+      decayingLockedAlpha,
+      allPerpetual,
+      lockCount: sortedLocks.length,
+      locks: sortedLocks,
+    };
+  });
+
+  const ownerGroupsRaw = rawGroups.filter((group) => group.isOwnerHotkey || group.hasOwnerColdkey);
+  const ownerTotalConvictionAlpha = ownerGroupsRaw.reduce((sum, group) => sum + group.totalConvictionAlpha, 0);
+  const ownerTotalLockedAlpha = ownerGroupsRaw.reduce((sum, group) => sum + group.totalLockedAlpha, 0);
+  const ownerLockCount = ownerGroupsRaw.reduce((sum, group) => sum + group.lockCount, 0);
+  const ownerConvictionShare = eligibleAlpha > 0 ? ownerTotalConvictionAlpha / eligibleAlpha : 0;
+  const ownerLockedShare = eligibleAlpha > 0 ? ownerTotalLockedAlpha / eligibleAlpha : 0;
+
+  const hotkeyGroups: ConvictionHotkeyGroup[] = rawGroups
+    .map((group) => {
+      const isOwner = group.isOwnerHotkey || group.hasOwnerColdkey;
+      let riskStatus: ConvictionHotkeyRisk;
+      if (isOwner) {
+        riskStatus = "owner";
+      } else if (group.convictionShareOfEligible > CONVICTION_TAKEOVER_SHARE) {
+        riskStatus = "usurper-active";
+      } else if (group.lockedShareOfEligible > CONVICTION_TAKEOVER_SHARE) {
+        riskStatus = "usurper-maturing";
+      } else if (
+        group.convictionShareOfEligible >= 0.05
+        || group.lockedShareOfEligible >= 0.10
+        || (group.totalConvictionAlpha > 0 && group.totalConvictionAlpha > ownerTotalConvictionAlpha)
+      ) {
+        riskStatus = "challenger-watch";
+      } else {
+        riskStatus = "supporter";
+      }
+      return { ...group, riskStatus };
+    })
+    .sort((a, b) => b.totalConvictionAlpha - a.totalConvictionAlpha || b.totalLockedAlpha - a.totalLockedAlpha);
+
+  const ownerGroups = hotkeyGroups.filter((group) => group.riskStatus === "owner");
+  const challengerGroups = hotkeyGroups.filter((group) => group.riskStatus !== "owner");
+  const topChallenger = challengerGroups[0] ?? null;
+  const topChallengerByLocked = challengerGroups.length > 0
+    ? [...challengerGroups].sort((a, b) => b.totalLockedAlpha - a.totalLockedAlpha || b.totalConvictionAlpha - a.totalConvictionAlpha)[0]
+    : null;
+
+  const hasActiveUsurper = challengerGroups.some((group) => group.riskStatus === "usurper-active");
+  const hasMaturingUsurper = challengerGroups.some((group) => group.riskStatus === "usurper-maturing");
+  const challengerLeadsOwner = topChallenger !== null
+    && topChallenger.totalConvictionAlpha > ownerTotalConvictionAlpha
+    && topChallenger.convictionShareOfEligible >= 0.02;
+
+  let overallRisk: ConvictionOverallRisk;
+  if (hasActiveUsurper && ageGatePassed !== false) {
+    overallRisk = "critical";
+  } else if (hasActiveUsurper || hasMaturingUsurper || challengerLeadsOwner) {
+    overallRisk = "elevated";
+  } else if (challengerGroups.some((group) => group.riskStatus === "challenger-watch")) {
+    overallRisk = "guarded";
+  } else {
+    overallRisk = "uncontested";
+  }
+
+  return {
+    netuid: subnet.netuid,
+    eligibleAlpha,
+    eligibleAlphaSource,
+    takeoverThresholdAlpha,
+    registrationBlockNumber: regBlock,
+    currentBlock,
+    ageBlocks,
+    ageDays,
+    ageGatePassed,
+    blocksUntilAgeGate,
+    daysUntilAgeGate,
+    ownerColdkey,
+    ownerHotkey,
+    totalLockedAlpha: hotkeyGroups.reduce((sum, group) => sum + group.totalLockedAlpha, 0),
+    totalLockedTao: hotkeyGroups.reduce((sum, group) => sum + group.totalLockedTao, 0),
+    totalConvictionAlpha: hotkeyGroups.reduce((sum, group) => sum + group.totalConvictionAlpha, 0),
+    ownerTotalConvictionAlpha,
+    ownerTotalLockedAlpha,
+    ownerConvictionShare,
+    ownerLockedShare,
+    ownerLockCount,
+    hotkeyGroups,
+    ownerGroups,
+    challengerGroups,
+    topChallenger,
+    topChallengerByLocked,
+    overallRisk,
+    totalLocks: subnetLocks.length,
+  };
+}
+
+export function computeRateLimitCooldownMs(
+  callTimestamps: number[],
+  nowMs: number,
+  options?: {
+    limit?: number;
+    windowMs?: number;
+    neededCalls?: number;
+    safetyBufferMs?: number;
+  },
+): number {
+  const limit = Math.max(1, options?.limit ?? TAOSTATS_FREE_TIER_LIMIT);
+  const windowMs = Math.max(1_000, options?.windowMs ?? TAOSTATS_RATE_LIMIT_WINDOW_MS);
+  const neededCalls = Math.max(1, Math.min(limit, options?.neededCalls ?? 1));
+  const safetyBufferMs = Math.max(0, options?.safetyBufferMs ?? 1_000);
+  const recent = callTimestamps
+    .filter((ts) => Number.isFinite(ts) && ts <= nowMs && nowMs - ts < windowMs)
+    .sort((a, b) => a - b);
+  if (recent.length + neededCalls <= limit) return 0;
+  const excess = recent.length + neededCalls - limit;
+  const expiringTimestamp = recent[excess - 1];
+  return Math.max(0, expiringTimestamp + windowMs - nowMs + safetyBufferMs);
+}

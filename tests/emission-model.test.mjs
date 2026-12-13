@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  aggregateSubnetConviction,
   alphaForRootProportion,
   applyAlphaPriceScenario,
   buildEmissionWeightPreset,
@@ -14,6 +15,9 @@ import {
   calculateRootBaselineShare,
   calculateSubnetGatePassThrough,
   calculateTaoShare,
+  computeRateLimitCooldownMs,
+  CONVICTION_MIN_SUBNET_AGE_BLOCKS,
+  CONVICTION_TAKEOVER_SHARE,
   DEFAULT_EMISSION_WEIGHTS,
   deriveAlphaPriceRanks,
   deriveMatureRootProportion,
@@ -34,7 +38,7 @@ import {
   validateEmissionWeights,
 } from "../app/emission-model.ts";
 import { INACTIVE_SUBNETS, SUBNETS } from "../app/emission-data.ts";
-import { buildLiveSnapshot, LIVE_GATE_RANK } from "../app/taostats-snapshot.ts";
+import { buildConvictionSnapshot, buildLiveSnapshot, LIVE_GATE_RANK } from "../app/taostats-snapshot.ts";
 
 function point(netuid, emaPrice, minerBurned = 0) {
   return {
@@ -770,4 +774,164 @@ test("outgoing Gamma emission models chain-executed AMM sells, editable split sl
   const postHalving = sn3Proj.series.find((pt) => pt.totalAlpha >= 10_500_000);
   assert.ok(postHalving, "expected SN3 3Y maturity trajectory to cross the 10.5M alpha halving");
   assert.ok(Math.abs(postHalving.sellTaoPerDay - preHalving.sellTaoPerDay * 0.5) < 1e-6);
+});
+
+test("buildConvictionSnapshot normalizes RAO base units and owner flags", () => {
+  const snapshot = buildConvictionSnapshot({
+    data: [
+      {
+        netuid: 51,
+        coldkey: "5ColdChallengerA",
+        hotkey: "5HotChallenger1",
+        amount_locked: "150000000000000", // 150,000 alpha
+        amount_tao: "7500000000000", // 7,500 TAO
+        conviction: "120000000000000", // 120,000 alpha conviction
+        is_owner_coldkey: false,
+        is_owner_hotkey: false,
+        perpetual: true,
+        block_number: 9_700_100,
+        timestamp: "2026-12-13T20:00:00.000Z",
+      },
+      {
+        netuid: 51,
+        coldkey: "5ColdOwner",
+        hotkey: "5HotOwner",
+        amount_locked: "100000000000000", // 100,000 alpha
+        amount_tao: "5000000000000",
+        conviction: "100000000000000",
+        is_owner_coldkey: true,
+        is_owner_hotkey: true,
+        perpetual: true,
+        block_number: 9_700_100,
+        timestamp: "2026-12-13T20:00:00.000Z",
+      },
+    ],
+    pagination: { total_items: 42 },
+  }, 51);
+
+  assert.equal(snapshot.netuid, 51);
+  assert.equal(snapshot.totalItems, 42);
+  assert.equal(snapshot.blockNumber, 9_700_100);
+  assert.equal(snapshot.locks.length, 2);
+  assert.equal(snapshot.locks[0].hotkey, "5HotChallenger1");
+  assert.equal(snapshot.locks[0].convictionAlpha, 120_000);
+  assert.equal(snapshot.locks[0].amountLockedAlpha, 150_000);
+  assert.equal(snapshot.locks[0].amountTao, 7_500);
+  assert.equal(snapshot.locks[1].isOwnerColdkey, true);
+  assert.equal(snapshot.locks[1].isOwnerHotkey, true);
+});
+
+test("aggregateSubnetConviction flags coalition usurpers, maturing whales, and 1-year age gate", () => {
+  const subnet = {
+    netuid: 51,
+    totalAlpha: 2_000_000,
+    alphaStaked: 1_000_000, // 18% takeover bar = 180,000 alpha
+    registrationBlockNumber: 6_000_000,
+    ownerColdkey: "5OwnerCold",
+    ownerHotkey: "5OwnerHot",
+  };
+  const currentBlock = 6_000_000 + CONVICTION_MIN_SUBNET_AGE_BLOCKS + 10_000;
+
+  // Coalition of 2 coldkeys locked to the same non-owner hotkey: 110k + 85k = 195k conviction (> 180k = 18%)
+  const analysis = aggregateSubnetConviction([
+    {
+      netuid: 51,
+      coldkey: "5Coalition1",
+      hotkey: "5UsurperHot",
+      amountLockedAlpha: 120_000,
+      amountTao: 6_000,
+      convictionAlpha: 110_000,
+      isOwnerColdkey: false,
+      isOwnerHotkey: false,
+      perpetual: true,
+      blockNumber: currentBlock,
+      timestamp: "2026-12-13T20:00:00.000Z",
+    },
+    {
+      netuid: 51,
+      coldkey: "5Coalition2",
+      hotkey: "5UsurperHot",
+      amountLockedAlpha: 90_000,
+      amountTao: 4_500,
+      convictionAlpha: 85_000,
+      isOwnerColdkey: false,
+      isOwnerHotkey: false,
+      perpetual: false,
+      blockNumber: currentBlock,
+      timestamp: "2026-12-13T20:00:00.000Z",
+    },
+    {
+      netuid: 51,
+      coldkey: "5WhaleMaturing",
+      hotkey: "5MaturingHot",
+      amountLockedAlpha: 220_000, // > 18% locked mass
+      amountTao: 11_000,
+      convictionAlpha: 30_000, // still ramping up (< 18%)
+      isOwnerColdkey: false,
+      isOwnerHotkey: false,
+      perpetual: true,
+      blockNumber: currentBlock,
+      timestamp: "2026-12-13T20:00:00.000Z",
+    },
+    {
+      netuid: 51,
+      coldkey: "5OwnerCold",
+      hotkey: "5OwnerHot",
+      amountLockedAlpha: 150_000,
+      amountTao: 7_500,
+      convictionAlpha: 150_000,
+      isOwnerColdkey: true,
+      isOwnerHotkey: true,
+      perpetual: true,
+      blockNumber: currentBlock,
+      timestamp: "2026-12-13T20:00:00.000Z",
+    },
+  ], subnet, { currentBlock });
+
+  assert.equal(analysis.eligibleAlpha, 1_000_000);
+  assert.equal(analysis.eligibleAlphaSource, "alpha_staked");
+  assert.equal(analysis.takeoverThresholdAlpha, 1_000_000 * CONVICTION_TAKEOVER_SHARE);
+  assert.equal(analysis.ageGatePassed, true);
+  assert.equal(analysis.overallRisk, "critical");
+  assert.equal(analysis.hotkeyGroups[0].hotkey, "5UsurperHot");
+  assert.equal(analysis.hotkeyGroups[0].riskStatus, "usurper-active");
+  assert.equal(analysis.hotkeyGroups[0].lockCount, 2);
+  assert.equal(analysis.hotkeyGroups[0].totalConvictionAlpha, 195_000);
+
+  const maturing = analysis.hotkeyGroups.find((g) => g.hotkey === "5MaturingHot");
+  assert.ok(maturing);
+  assert.equal(maturing.riskStatus, "usurper-maturing");
+
+  const owner = analysis.hotkeyGroups.find((g) => g.hotkey === "5OwnerHot");
+  assert.ok(owner);
+  assert.equal(owner.riskStatus, "owner");
+
+  // Same usurper on a subnet < 1 year old should downgrade overall risk from critical to elevated.
+  const youngSubnetAnalysis = aggregateSubnetConviction(
+    analysis.hotkeyGroups[0].locks,
+    { ...subnet, registrationBlockNumber: currentBlock - 500_000 },
+    { currentBlock },
+  );
+  assert.equal(youngSubnetAnalysis.ageGatePassed, false);
+  assert.ok(youngSubnetAnalysis.daysUntilAgeGate > 200);
+  assert.equal(youngSubnetAnalysis.overallRisk, "elevated");
+});
+
+test("computeRateLimitCooldownMs enforces 5 req/min across Minute 1 snapshot and Minute 2 conviction", () => {
+  const t0 = 1_700_000_000_000;
+  // Minute 1: 5 snapshot calls at t0
+  const afterSnapshot = [t0, t0, t0, t0, t0];
+
+  // Immediately after snapshot (t0 + 2s), 1 conviction call must wait 58s + 1s buffer = 59s.
+  assert.equal(computeRateLimitCooldownMs(afterSnapshot, t0 + 2_000, { neededCalls: 1 }), 59_000);
+
+  // At t0 + 60s (Minute 2), cooldown is 0 -> conviction call executes immediately.
+  assert.equal(computeRateLimitCooldownMs(afterSnapshot, t0 + 60_000, { neededCalls: 1 }), 0);
+
+  // After 1 conviction call in Minute 2, 4 more subnet conviction calls fit with 0ms wait.
+  const minute2 = [...afterSnapshot, t0 + 61_000];
+  assert.equal(computeRateLimitCooldownMs(minute2, t0 + 62_000, { neededCalls: 1 }), 0);
+
+  // A full 5-call snapshot reload at t0 + 62s must wait for the t0 + 61s call to expire (60s window + 1s buffer).
+  assert.equal(computeRateLimitCooldownMs(minute2, t0 + 62_000, { neededCalls: 5 }), 60_000);
 });
