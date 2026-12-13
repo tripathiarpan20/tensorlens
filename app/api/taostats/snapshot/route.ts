@@ -52,6 +52,7 @@ export async function POST(request: Request) {
       pruning,
       hyperparameters,
       price,
+      apiCallsMade: 5,
     } as TaoStatsSnapshotPayload);
     return Response.json(snapshot, {
       headers: { "cache-control": "no-store" },

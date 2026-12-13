@@ -22,6 +22,11 @@ export type SubnetPoint = {
   emissionEligible?: boolean;
   isImmune?: boolean;
   immunityBlocksRemaining?: number;
+  ownerColdkey?: string;
+  ownerHotkey?: string;
+  alphaStaked?: number;
+  alphaOut?: number;
+  protocolAlpha?: number;
 };
 
 export const LIVE_CAPTURE = "2026-12-11T14:53:48.000Z";

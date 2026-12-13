@@ -1,12 +1,24 @@
 import { MINER_FRACTION, SUBNETS as FALLBACK_SUBNETS } from "./emission-data.ts";
-import { deriveRankGateBar, resolveMinerShare, type ModeledSubnetPoint } from "./emission-model.ts";
+import {
+  deriveRankGateBar,
+  resolveMinerShare,
+  type ConvictionLockRow,
+  type ModeledSubnetPoint,
+} from "./emission-model.ts";
 
 export const LIVE_GATE_RANK = 48;
 export const LIVE_GATE_EXPONENT = 3;
 const I96F32_SCALE = 2 ** 32;
 const FALLBACK_NAMES = new Map(FALLBACK_SUBNETS.map((subnet) => [subnet.netuid, subnet.name]));
 
-type TaoStatsEnvelope = { data?: unknown };
+type TaoStatsEnvelope = {
+  data?: unknown;
+  pagination?: {
+    total_items?: unknown;
+    current_page?: unknown;
+    total_pages?: unknown;
+  };
+};
 type TaoStatsRecord = Record<string, unknown>;
 
 export type TaoStatsSnapshotPayload = {
@@ -16,6 +28,7 @@ export type TaoStatsSnapshotPayload = {
   hyperparameters?: TaoStatsEnvelope;
   identities?: TaoStatsEnvelope;
   price: TaoStatsEnvelope;
+  apiCallsMade?: number;
 };
 
 export type LiveSnapshot = {
@@ -29,6 +42,15 @@ export type LiveSnapshot = {
   gateBar: number;
   gateRank: number;
   gateExponent: number;
+  apiCallsMade?: number;
+};
+
+export type ConvictionSnapshot = {
+  netuid: number | null;
+  locks: ConvictionLockRow[];
+  totalItems: number;
+  blockNumber: number;
+  capturedAt: string;
 };
 
 function rows(value?: TaoStatsEnvelope) {
@@ -58,6 +80,17 @@ function perToken(value: unknown) {
 
 function optionalBoolean(value: unknown) {
   return typeof value === "boolean" ? value : null;
+}
+
+function optionalString(value: unknown) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
+function optionalPerToken(value: unknown) {
+  const num = optionalFinite(value);
+  return num !== null && num >= 0 ? num / 1_000_000_000 : null;
 }
 
 function fromI96F32(value: unknown) {
@@ -110,6 +143,11 @@ export function buildLiveSnapshot(payload: TaoStatsSnapshotPayload): LiveSnapsho
     const immunityBlocksRemaining = optionalFinite(moving?.immunity_blocks_remaining);
     const rawRootProp = optionalFinite(pool.root_prop);
     const totalAlpha = perToken(pool.total_alpha);
+    const alphaStaked = optionalPerToken(pool.alpha_staked);
+    const alphaOut = optionalPerToken(pool.alpha_out);
+    const protocolAlpha = optionalPerToken(pool.subnet_protocol_alpha);
+    const ownerColdkey = optionalString(row.owner);
+    const ownerHotkey = optionalString(row.owner_hotkey);
     return {
       netuid: id,
       name,
@@ -136,6 +174,11 @@ export function buildLiveSnapshot(payload: TaoStatsSnapshotPayload): LiveSnapsho
       ...(immunityBlocksRemaining !== null && immunityBlocksRemaining >= 0
         ? { immunityBlocksRemaining: Math.trunc(immunityBlocksRemaining) }
         : {}),
+      ...(ownerColdkey ? { ownerColdkey } : {}),
+      ...(ownerHotkey ? { ownerHotkey } : {}),
+      ...(alphaStaked !== null ? { alphaStaked } : {}),
+      ...(alphaOut !== null ? { alphaOut } : {}),
+      ...(protocolAlpha !== null ? { protocolAlpha } : {}),
       emissionEligible: eligible,
       emaFromReference: false,
     };
@@ -215,5 +258,52 @@ export function buildLiveSnapshot(payload: TaoStatsSnapshotPayload): LiveSnapsho
     gateBar: deriveRankGateBar(subnets, LIVE_GATE_RANK),
     gateRank: LIVE_GATE_RANK,
     gateExponent: LIVE_GATE_EXPONENT,
+    ...(typeof payload.apiCallsMade === "number" && payload.apiCallsMade > 0
+      ? { apiCallsMade: Math.trunc(payload.apiCallsMade) }
+      : {}),
+  };
+}
+
+export function buildConvictionSnapshot(
+  envelope: TaoStatsEnvelope,
+  requestedNetuid: number | null = null,
+): ConvictionSnapshot {
+  const rawRows = rows(envelope);
+  const locks: ConvictionLockRow[] = rawRows
+    .map((row): ConvictionLockRow | null => {
+      const id = netuid(row);
+      const coldkey = optionalString(row.coldkey);
+      const hotkey = optionalString(row.hotkey);
+      if (!coldkey || !hotkey || id < 0) return null;
+      return {
+        netuid: id,
+        coldkey,
+        hotkey,
+        amountLockedAlpha: Math.max(0, perToken(row.amount_locked)),
+        amountTao: Math.max(0, perToken(row.amount_tao)),
+        convictionAlpha: Math.max(0, perToken(row.conviction)),
+        isOwnerColdkey: row.is_owner_coldkey === true,
+        isOwnerHotkey: row.is_owner_hotkey === true,
+        perpetual: row.perpetual === true,
+        blockNumber: Math.max(0, Math.trunc(finite(row.block_number))),
+        timestamp: typeof row.timestamp === "string" ? row.timestamp : "",
+      };
+    })
+    .filter((row): row is ConvictionLockRow => row !== null)
+    .sort((a, b) => b.convictionAlpha - a.convictionAlpha || b.amountLockedAlpha - a.amountLockedAlpha);
+
+  const blockNumber = locks.reduce((max, row) => Math.max(max, row.blockNumber), 0);
+  const timestamps = locks.map((row) => row.timestamp).filter(Boolean).sort();
+  const totalItemsRaw = optionalFinite(envelope.pagination?.total_items);
+  const totalItems = totalItemsRaw !== null && totalItemsRaw >= locks.length
+    ? Math.trunc(totalItemsRaw)
+    : locks.length;
+
+  return {
+    netuid: requestedNetuid,
+    locks,
+    totalItems,
+    blockNumber,
+    capturedAt: timestamps.at(-1) ?? new Date().toISOString(),
   };
 }

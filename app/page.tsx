@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BLOCK_EMISSION_TAO,
   BLOCKS_PER_DAY,
@@ -18,6 +18,7 @@ import {
   type SubnetPoint,
 } from "./emission-data";
 import {
+  aggregateSubnetConviction,
   alphaEmissionRate,
   applyAlphaPriceScenario,
   buildEmissionWeightPreset,
@@ -25,10 +26,12 @@ import {
   calculateEmissionRouting,
   calculateEmissionSplitBreakdown,
   calculateGammaEmissionSell,
-  calculateGrossAllocationGapUsd,
   calculateMinerLiquidation,
   calculateSubnetGatePassThrough,
   calculateTaoShare,
+  computeRateLimitCooldownMs,
+  CONVICTION_MIN_SUBNET_AGE_BLOCKS,
+  CONVICTION_TAKEOVER_SHARE,
   DEFAULT_TAO_WEIGHT,
   deriveAlphaPriceRanks,
   deriveMatureRootProportion,
@@ -45,8 +48,11 @@ import {
   resolveSubnetEmissionWeights,
   setEmissionWeightSlot,
   solveBurnForShare,
+  TAOSTATS_FREE_TIER_LIMIT,
+  TAOSTATS_RATE_LIMIT_WINDOW_MS,
   validateEmissionWeights,
   type AlphaPriceEmaMode,
+  type ConvictionHotkeyRisk,
   type EmissionWeightPreset,
   type EmissionWeightSlot,
   type EmissionWeights,
@@ -54,16 +60,16 @@ import {
   type ModeledSubnetPoint,
   type RootPropMaturityProjection,
 } from "./emission-model";
-import type { LiveSnapshot } from "./taostats-snapshot";
+import type { ConvictionSnapshot, LiveSnapshot } from "./taostats-snapshot";
 
-type SurfaceMode = "difference" | "alpha" | "pressure";
+type SurfaceMode = "alpha" | "pressure";
+type WorkspaceTab = "surfaces" | "maturity" | "conviction";
 
 function surfaceValue(
   mode: SurfaceMode,
   subnet: SubnetPoint,
   burn: number,
   taoShare: number,
-  taoUsdRate: number,
 ) {
   const alphaRate = alphaEmissionRate(subnet.totalAlpha);
   const taoPerBlock = taoShare * BLOCK_EMISSION_TAO;
@@ -85,12 +91,28 @@ function surfaceValue(
     resolveGammaShare(subnet.gammaShare, 0),
     subnet.spotPrice,
   );
-  if (mode === "pressure") {
-    return (routing.chainBuyTao - minerLiquidation.minerTao - gammaSell.gammaTao) * BLOCKS_PER_DAY;
+  return (routing.chainBuyTao - minerLiquidation.minerTao - gammaSell.gammaTao) * BLOCKS_PER_DAY;
+}
+
+function shortAddress(value: string | null | undefined) {
+  if (!value) return "—";
+  if (value.length <= 15) return value;
+  return `${value.slice(0, 6)}…${value.slice(-5)}`;
+}
+
+function riskStatusLabel(risk: ConvictionHotkeyRisk) {
+  switch (risk) {
+    case "owner":
+      return "Owner";
+    case "usurper-active":
+      return "Usurper > 18%";
+    case "usurper-maturing":
+      return "Maturing > 18%";
+    case "challenger-watch":
+      return "Challenger";
+    default:
+      return "Locked";
   }
-  const minerUsd = minerLiquidation.minerTao * taoUsdRate * BLOCKS_PER_DAY;
-  const taoUsd = taoPerBlock * taoUsdRate * BLOCKS_PER_DAY;
-  return calculateGrossAllocationGapUsd(taoUsd, minerUsd);
 }
 
 function compactUsd(value: number) {
@@ -607,7 +629,6 @@ function IsometricSurface({
   subnets,
   gateBar,
   gateExponent,
-  taoUsdRate,
   subnet,
   burn,
   share,
@@ -617,7 +638,6 @@ function IsometricSurface({
   subnets: SubnetPoint[];
   gateBar: number;
   gateExponent: number;
-  taoUsdRate: number;
   subnet: SubnetPoint;
   burn: number;
   share: number;
@@ -658,7 +678,7 @@ function IsometricSurface({
     for (let yi = 0; yi <= steps; yi++) {
       values[yi] = [];
       for (let xi = 0; xi <= steps; xi++) {
-        const value = surfaceValue(mode, subnet, xi / steps, (yi / steps) * maxShare, taoUsdRate);
+        const value = surfaceValue(mode, subnet, xi / steps, (yi / steps) * maxShare);
         values[yi][xi] = value;
         minValue = Math.min(minValue, value);
         maxValue = Math.max(maxValue, value);
@@ -827,7 +847,7 @@ function IsometricSurface({
     for (let i = 0; i <= 80; i++) {
       const pathBurn = i / 80;
       const pathShare = calculateTaoShare(subnets, gateBar, gateExponent, subnet.netuid, pathBurn);
-      const pathValue = surfaceValue(mode, subnet, pathBurn, pathShare, taoUsdRate);
+      const pathValue = surfaceValue(mode, subnet, pathBurn, pathShare);
       const point = project(
         pathBurn,
         maxShare ? pathShare / maxShare : 0,
@@ -838,12 +858,12 @@ function IsometricSurface({
     }
     ctx.strokeStyle = "#ffffff";
     ctx.lineWidth = 2.2;
-    ctx.shadowColor = mode === "difference" ? "#ff3f91" : mode === "alpha" ? "#d9ff43" : "#ff9f43";
+    ctx.shadowColor = mode === "alpha" ? "#d9ff43" : "#ff9f43";
     ctx.shadowBlur = 14;
     ctx.stroke();
     ctx.shadowBlur = 0;
 
-    const markerValue = surfaceValue(mode, subnet, burn, share, taoUsdRate);
+    const markerValue = surfaceValue(mode, subnet, burn, share);
     const marker = project(
       burn,
       maxShare ? share / maxShare : 0,
@@ -852,21 +872,19 @@ function IsometricSurface({
     ctx.beginPath();
     ctx.arc(marker.x, marker.y, 7, 0, Math.PI * 2);
     ctx.fillStyle = "#fff";
-    ctx.shadowColor = mode === "difference" ? "#ff3f91" : mode === "alpha" ? "#d9ff43" : "#ff9f43";
+    ctx.shadowColor = mode === "alpha" ? "#d9ff43" : "#ff9f43";
     ctx.shadowBlur = 22;
     ctx.fill();
     ctx.shadowBlur = 0;
     ctx.beginPath();
     ctx.arc(marker.x, marker.y, 13, 0, Math.PI * 2);
-    ctx.strokeStyle = mode === "difference" ? "#ff3f91" : mode === "alpha" ? "#d9ff43" : "#ff9f43";
+    ctx.strokeStyle = mode === "alpha" ? "#d9ff43" : "#ff9f43";
     ctx.lineWidth = 1;
     ctx.stroke();
 
     const taoAxisMaximum = maxShare * 100;
     const taoAxisLabel = `${taoAxisMaximum.toFixed(taoAxisMaximum < 1 ? 2 : 1)}%`;
-    const valueAxisLabel = mode === "difference"
-      ? "GROSS VALUE GAP"
-      : mode === "alpha" ? "ALPHA IN" : "NET BUY PRESSURE";
+    const valueAxisLabel = mode === "alpha" ? "ALPHA IN" : "NET BUY PRESSURE";
     const axisFloor = floorZ - 0.012;
     drawAxis(
       project(0, 1, axisFloor),
@@ -889,7 +907,7 @@ function IsometricSurface({
       "#ffffff",
       -1,
     );
-  }, [burn, gateBar, gateExponent, maxShare, mode, share, sizeTick, subnet, subnets, taoUsdRate, view]);
+  }, [burn, gateBar, gateExponent, maxShare, mode, share, sizeTick, subnet, subnets, view]);
 
   const resetView = () => setView({ yaw: -Math.PI / 4, pitch: 0.9, zoom: 1, panX: 0, panY: 0 });
 
@@ -900,11 +918,9 @@ function IsometricSurface({
         className="surface-canvas"
         role="img"
         tabIndex={0}
-        aria-label={mode === "difference"
-          ? "Interactive isometric gross allocation value-gap surface. X axis is miner burn, Y axis is TAO emission, and Z axis is the modeled result."
-          : mode === "alpha"
-            ? "Interactive isometric capped alpha injection surface. X axis is miner burn, Y axis is TAO emission, and Z axis is the modeled result."
-            : "Interactive isometric net chain-buy pressure surface. X axis is miner burn, Y axis is TAO emission, and Z axis is the modeled result."}
+        aria-label={mode === "alpha"
+          ? "Interactive isometric capped alpha injection surface. X axis is miner burn, Y axis is TAO emission, and Z axis is the modeled result."
+          : "Interactive isometric net chain-buy pressure surface. X axis is miner burn, Y axis is TAO emission, and Z axis is the modeled result."}
         onPointerDown={(event) => {
           event.currentTarget.setPointerCapture(event.pointerId);
           dragRef.current = {
@@ -1099,7 +1115,7 @@ function SplitSlotControl({
 }
 
 export default function Home() {
-  const [activeTab, setActiveTab] = useState<"surfaces" | "maturity">("surfaces");
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("surfaces");
   const [selectedNetuid, setSelectedNetuid] = useState(51);
   const [subnetFilter, setSubnetFilter] = useState<"all" | "enabled" | "disabled">("all");
   const [subnetSort, setSubnetSort] = useState<"netuid" | "price-rank">("netuid");
@@ -1257,12 +1273,12 @@ export default function Home() {
       if (hasLaggingOrZeroEma) setEmaMode("converge");
     }
   };
-  const resetSplitScenario = (nextSubnet: ModeledSubnetPoint = referenceSubnet) => {
+  const resetSplitScenario = useCallback((nextSubnet: ModeledSubnetPoint) => {
     setSplitEnabled(false);
     setLeasedSubnet(false);
     setLockedSlots([]);
     setCustomWeights(resolveSubnetEmissionWeights(nextSubnet));
-  };
+  }, []);
   const toggleSlotLock = (slot: EmissionWeightSlot) => {
     setLockedSlots((current) => current.includes(slot)
       ? current.filter((item) => item !== slot)
@@ -1303,8 +1319,22 @@ export default function Home() {
   const [apiDockOpen, setApiDockOpen] = useState(false);
   const [apiKey, setApiKey] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
-  const [apiKeyStatus, setApiKeyStatus] = useState<"idle" | "loading" | "live" | "invalid">("idle");
+  const [apiKeyStatus, setApiKeyStatus] = useState<"idle" | "loading" | "cooldown" | "live" | "invalid">("idle");
   const [apiKeyMessage, setApiKeyMessage] = useState("");
+  const apiKeyInputRef = useRef<HTMLInputElement>(null);
+  const apiCallLogRef = useRef<number[]>([]);
+  const convictionInFlightRef = useRef<number | null>(null);
+  const [convictionCache, setConvictionCache] = useState<Record<number, ConvictionSnapshot>>({});
+  const [convictionStatus, setConvictionStatus] = useState<"idle" | "cooldown" | "loading" | "live" | "error">("idle");
+  const [convictionError, setConvictionError] = useState("");
+  const [convictionTargetNetuid, setConvictionTargetNetuid] = useState<number | null>(null);
+  const [convictionReadyAtMs, setConvictionReadyAtMs] = useState<number | null>(null);
+  const [snapshotReadyAtMs, setSnapshotReadyAtMs] = useState<number | null>(null);
+  const [nowMs, setNowMs] = useState(0);
+  const [convictionViewMode, setConvictionViewMode] = useState<"hotkeys" | "locks">("hotkeys");
+  const [convictionFilter, setConvictionFilter] = useState<"all" | "owner" | "challengers">("all");
+  const [expandedHotkeys, setExpandedHotkeys] = useState<Record<string, boolean>>({});
+  const [copiedAddress, setCopiedAddress] = useState<string | null>(null);
 
   const burn = burnPercent / 100;
   const taoShare = calculateTaoShare(scenarioSubnets, gateBar, gateExponent, selectedSubnet.netuid, burn);
@@ -1338,8 +1368,6 @@ export default function Home() {
     selectedSubnet.spotPrice,
   );
   const minerUsd = minerLiquidation.minerTao * taoUsdRate * BLOCKS_PER_DAY;
-  const taoUsd = taoPerBlock * taoUsdRate * BLOCKS_PER_DAY;
-  const grossAllocationGapUsd = calculateGrossAllocationGapUsd(taoUsd, minerUsd);
   const routing = calculateEmissionRouting(
     taoPerBlock,
     selectedSubnet.spotPrice,
@@ -1521,6 +1549,159 @@ export default function Home() {
     referenceSplitBreakdown.burnSlotTaoPerDay + referenceSplitBreakdown.recycleSlotTaoPerDay
   );
 
+  const selectedConvictionSnapshot = convictionCache[selectedSubnet.netuid] ?? null;
+  const convictionAnalysis = useMemo(
+    () => aggregateSubnetConviction(
+      selectedConvictionSnapshot?.locks ?? [],
+      referenceSubnet,
+      {
+        currentBlock: Math.max(
+          snapshot?.blockMax ?? FALLBACK_LIVE_BLOCK,
+          selectedConvictionSnapshot?.blockNumber ?? 0,
+        ),
+        blocksPerDay: BLOCKS_PER_DAY,
+      },
+    ),
+    [referenceSubnet, selectedConvictionSnapshot, snapshot?.blockMax],
+  );
+  const convictionCooldownSeconds = convictionReadyAtMs !== null
+    ? Math.max(0, Math.ceil((convictionReadyAtMs - nowMs) / 1_000))
+    : 0;
+  const snapshotCooldownSeconds = snapshotReadyAtMs !== null
+    ? Math.max(0, Math.ceil((snapshotReadyAtMs - nowMs) / 1_000))
+    : 0;
+  const convictionCooldownProgressPct = convictionReadyAtMs !== null
+    ? Math.min(
+      100,
+      Math.max(0, ((TAOSTATS_RATE_LIMIT_WINDOW_MS - Math.max(0, convictionReadyAtMs - nowMs)) / TAOSTATS_RATE_LIMIT_WINDOW_MS) * 100),
+    )
+    : 0;
+
+  const recordApiCalls = useCallback((count: number, atMs = Date.now()) => {
+    const cutoff = atMs - TAOSTATS_RATE_LIMIT_WINDOW_MS * 2;
+    const pruned = apiCallLogRef.current.filter((ts) => ts >= cutoff);
+    for (let i = 0; i < count; i++) pruned.push(atMs);
+    apiCallLogRef.current = pruned;
+  }, []);
+
+  const fetchConvictionNow = useCallback(async (netuid: number, keyOverride?: string) => {
+    const trimmedKey = (keyOverride ?? apiKey).trim();
+    if (!trimmedKey || convictionInFlightRef.current === netuid) return;
+    convictionInFlightRef.current = netuid;
+    setConvictionTargetNetuid(netuid);
+    setConvictionReadyAtMs(null);
+    setConvictionStatus("loading");
+    setConvictionError("");
+    const callTime = Date.now();
+    recordApiCalls(1, callTime);
+    try {
+      const response = await fetch("/api/taostats/conviction", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ apiKey: trimmedKey, netuid }),
+      });
+      const result = (await response.json()) as ConvictionSnapshot & { error?: string };
+      if (response.status === 429) {
+        const retryAt = Date.now() + TAOSTATS_RATE_LIMIT_WINDOW_MS + 1_000;
+        recordApiCalls(TAOSTATS_FREE_TIER_LIMIT, Date.now());
+        setNowMs(Date.now());
+        setConvictionReadyAtMs(retryAt);
+        setConvictionStatus("cooldown");
+        setConvictionError(result.error ?? "TaoStats rate limit reached (5 req/min). Waiting 60s for the next API window.");
+        return;
+      }
+      if (response.status === 401) {
+        setApiKeyStatus("invalid");
+        setApiKeyMessage(result.error ?? "API key rejected by TaoStats.");
+        setConvictionStatus("error");
+        setConvictionError(result.error ?? "API key rejected by TaoStats.");
+        return;
+      }
+      if (!response.ok || !Array.isArray(result.locks)) {
+        throw new Error(result.error ?? "TaoStats returned an invalid conviction payload.");
+      }
+      setConvictionCache((current) => ({ ...current, [netuid]: result }));
+      setConvictionStatus("live");
+      setConvictionError("");
+    } catch (error) {
+      setConvictionStatus("error");
+      setConvictionError(
+        error instanceof Error && error.message
+          ? error.message
+          : "Could not load TaoStats conviction locks.",
+      );
+    } finally {
+      if (convictionInFlightRef.current === netuid) {
+        convictionInFlightRef.current = null;
+      }
+    }
+  }, [apiKey, recordApiCalls]);
+
+  const scheduleConvictionFetch = useCallback((
+    netuid: number,
+    options?: { bypassCooldown?: boolean; keyOverride?: string },
+  ) => {
+    const trimmedKey = (options?.keyOverride ?? apiKey).trim();
+    if (!trimmedKey) return;
+    if (options?.bypassCooldown) {
+      void fetchConvictionNow(netuid, trimmedKey);
+      return;
+    }
+    const now = Date.now();
+    const cooldownMs = computeRateLimitCooldownMs(apiCallLogRef.current, now, { neededCalls: 1 });
+    if (cooldownMs <= 0) {
+      void fetchConvictionNow(netuid, trimmedKey);
+      return;
+    }
+    setNowMs(now);
+    setConvictionTargetNetuid(netuid);
+    setConvictionReadyAtMs(now + cooldownMs);
+    setConvictionStatus("cooldown");
+    setConvictionError("");
+  }, [apiKey, fetchConvictionNow]);
+
+  const openApiKeyDock = () => {
+    setApiDockOpen(true);
+    window.setTimeout(() => apiKeyInputRef.current?.focus(), 40);
+  };
+
+  const copyAddress = (address: string) => {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(address);
+      setCopiedAddress(address);
+      window.setTimeout(() => {
+        setCopiedAddress((current) => (current === address ? null : current));
+      }, 1_600);
+    }
+  };
+
+  const ensureConvictionForSubnet = useCallback((netuid: number) => {
+    if (!snapshot || !apiKey.trim() || apiKeyStatus === "invalid") return;
+    if (convictionCache[netuid]) return;
+    if (convictionStatus === "loading" && convictionTargetNetuid === netuid) return;
+    if (convictionStatus === "cooldown" && convictionReadyAtMs !== null) {
+      setConvictionTargetNetuid(netuid);
+      return;
+    }
+    scheduleConvictionFetch(netuid);
+  }, [
+    apiKey,
+    apiKeyStatus,
+    convictionCache,
+    convictionReadyAtMs,
+    convictionStatus,
+    convictionTargetNetuid,
+    scheduleConvictionFetch,
+    snapshot,
+  ]);
+
+  const openWorkspaceTab = (tab: WorkspaceTab) => {
+    setActiveTab(tab);
+    if (tab === "conviction") {
+      ensureConvictionForSubnet(selectedNetuid);
+    }
+  };
+
   const resetScenario = () => setBurnPercent(selectedSubnet.minerBurned * 100);
   const selectSubnet = (nextNetuid: number) => {
     const nextSubnet = allSubnets.find((subnet) => subnet.netuid === nextNetuid);
@@ -1530,8 +1711,14 @@ export default function Home() {
     setSimulateEnabled(false);
     setMaturityRecycleOverride(null);
     setMaturityScrubIndex(null);
+    setExpandedHotkeys({});
     setSelectedNetuid(nextNetuid);
     setBurnPercent(nextSubnet.minerBurned * 100);
+    if (convictionStatus === "cooldown" && convictionReadyAtMs !== null) {
+      setConvictionTargetNetuid(nextNetuid);
+    } else if (activeTab === "conviction") {
+      ensureConvictionForSubnet(nextNetuid);
+    }
   };
   const changeSubnetFilter = (nextFilter: "all" | "enabled" | "disabled") => {
     setSubnetFilter(nextFilter);
@@ -1548,17 +1735,44 @@ export default function Home() {
       solveBurnForShare(scenarioSubnets, gateBar, gateExponent, selectedSubnet.netuid, value / 100) * 100,
     );
   };
-  const loadLiveSnapshot = async () => {
-    if (!apiKey.trim()) return;
+  const loadLiveSnapshot = useCallback(async (options?: { bypassCooldown?: boolean }) => {
+    const trimmedKey = apiKey.trim();
+    if (!trimmedKey) return;
+    const now = Date.now();
+    if (!options?.bypassCooldown) {
+      const snapshotCooldownMs = computeRateLimitCooldownMs(apiCallLogRef.current, now, {
+        neededCalls: TAOSTATS_FREE_TIER_LIMIT,
+      });
+      if (snapshotCooldownMs > 0) {
+        setNowMs(now);
+        setSnapshotReadyAtMs(now + snapshotCooldownMs);
+        setApiKeyStatus("cooldown");
+        setApiKeyMessage("Respecting 5 req/min TaoStats free-tier window before reloading snapshot.");
+        return;
+      }
+    }
+    setSnapshotReadyAtMs(null);
+    setConvictionReadyAtMs(null);
     setApiKeyStatus("loading");
     setApiKeyMessage("");
+    const callTime = Date.now();
+    recordApiCalls(TAOSTATS_FREE_TIER_LIMIT, callTime);
     try {
       const response = await fetch("/api/taostats/snapshot", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ apiKey: apiKey.trim() }),
+        body: JSON.stringify({ apiKey: trimmedKey }),
       });
       const result = (await response.json()) as LiveSnapshot & { error?: string };
+      if (response.status === 429) {
+        const retryAt = Date.now() + TAOSTATS_RATE_LIMIT_WINDOW_MS + 1_000;
+        recordApiCalls(TAOSTATS_FREE_TIER_LIMIT, Date.now());
+        setNowMs(Date.now());
+        setSnapshotReadyAtMs(retryAt);
+        setApiKeyStatus("cooldown");
+        setApiKeyMessage(result.error ?? "TaoStats rate limit reached (5 req/min). Retrying in 60s.");
+        return;
+      }
       if (!response.ok || !Array.isArray(result.subnets) || !result.subnets.length) {
         throw new Error(result.error ?? "TaoStats returned an invalid snapshot.");
       }
@@ -1566,6 +1780,8 @@ export default function Home() {
       setSimulateEnabled(false);
       setMaturityRecycleOverride(null);
       setMaturityScrubIndex(null);
+      setConvictionCache({});
+      setExpandedHotkeys({});
       setSnapshot(result);
       const nextAll = [...result.subnets, ...(result.inactiveSubnets ?? [])];
       const nextSubnet = nextAll.find((subnet) => subnet.netuid === selectedNetuid)
@@ -1577,6 +1793,8 @@ export default function Home() {
       setSelectedNetuid(nextSubnet.netuid);
       setBurnPercent(nextSubnet.minerBurned * 100);
       setApiKeyStatus("live");
+      // Minute 1 used 5/5 snapshot calls; schedule Minute 2 conviction locks call automatically.
+      scheduleConvictionFetch(nextSubnet.netuid, { keyOverride: trimmedKey });
     } catch (error) {
       setApiKeyStatus("invalid");
       setApiKeyMessage(
@@ -1585,7 +1803,47 @@ export default function Home() {
           : "Key rejected, data incomplete, or TaoStats unreachable.",
       );
     }
-  };
+  }, [apiKey, recordApiCalls, resetSplitScenario, scheduleConvictionFetch, selectedNetuid]);
+
+  // 500ms ticker active only while a TaoStats rate-limit cooldown is counting down.
+  useEffect(() => {
+    if (convictionReadyAtMs === null && snapshotReadyAtMs === null) return;
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [convictionReadyAtMs, snapshotReadyAtMs]);
+
+  // Auto-fire Minute-2 conviction call once its 60s cooldown expires.
+  useEffect(() => {
+    if (convictionReadyAtMs === null) return;
+    const target = convictionTargetNetuid ?? selectedNetuid;
+    const delayMs = Math.max(0, convictionReadyAtMs - Date.now());
+    const timer = window.setTimeout(() => {
+      if (!apiKey.trim()) {
+        setConvictionReadyAtMs(null);
+        setConvictionStatus("idle");
+        return;
+      }
+      void fetchConvictionNow(target);
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [apiKey, convictionReadyAtMs, convictionTargetNetuid, fetchConvictionNow, selectedNetuid]);
+
+  // Auto-fire queued snapshot refresh once its 60s cooldown expires.
+  useEffect(() => {
+    if (snapshotReadyAtMs === null) return;
+    const delayMs = Math.max(0, snapshotReadyAtMs - Date.now());
+    const timer = window.setTimeout(() => {
+      if (!apiKey.trim()) {
+        setSnapshotReadyAtMs(null);
+        setApiKeyStatus("idle");
+        return;
+      }
+      void loadLiveSnapshot({ bypassCooldown: true });
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [apiKey, loadLiveSnapshot, snapshotReadyAtMs]);
 
   return (
     <main id="top">
@@ -1594,8 +1852,8 @@ export default function Home() {
         <div className="nav-links">
           <a href="#chain-buys" onClick={() => setActiveTab("surfaces")}>Net pressure</a>
           <a href="#alpha-surface" onClick={() => setActiveTab("surfaces")}>Alpha cap</a>
-          <a href="#value-surface" onClick={() => setActiveTab("surfaces")}>Gross comparison</a>
           <a href="#root-prop-maturity" onClick={() => setActiveTab("maturity")}>Root prop maturity</a>
+          <a href="#conviction-locks" onClick={() => openWorkspaceTab("conviction")}>Conviction locks</a>
           <a href="#method" onClick={() => setActiveTab("surfaces")}>Method</a>
         </div>
         <div className="nav-meta"><span className={`pulse ${snapshot ? "" : "fallback"}`} /> FINNEY · {snapshot ? "LIVE" : "FALLBACK"}</div>
@@ -1749,11 +2007,14 @@ export default function Home() {
           aria-selected={activeTab === "surfaces"}
           aria-controls="panel-surfaces"
           className={`workspace-tab ${activeTab === "surfaces" ? "is-active" : ""}`}
-          onClick={() => setActiveTab("surfaces")}
+          onClick={() => openWorkspaceTab("surfaces")}
           onKeyDown={(event) => {
-            if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+            if (event.key === "ArrowRight") {
               event.preventDefault();
-              setActiveTab("maturity");
+              openWorkspaceTab("maturity");
+            } else if (event.key === "ArrowLeft") {
+              event.preventDefault();
+              openWorkspaceTab("conviction");
             }
           }}
         >
@@ -1768,17 +2029,53 @@ export default function Home() {
           aria-selected={activeTab === "maturity"}
           aria-controls="panel-maturity"
           className={`workspace-tab ${activeTab === "maturity" ? "is-active" : ""}`}
-          onClick={() => setActiveTab("maturity")}
+          onClick={() => openWorkspaceTab("maturity")}
           onKeyDown={(event) => {
-            if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+            if (event.key === "ArrowRight") {
               event.preventDefault();
-              setActiveTab("surfaces");
+              openWorkspaceTab("conviction");
+            } else if (event.key === "ArrowLeft") {
+              event.preventDefault();
+              openWorkspaceTab("surfaces");
             }
           }}
         >
           <span>02</span>
           <strong>Root Prop Maturity</strong>
           <small>Decay curve · buyback crossover · milestones</small>
+        </button>
+        <button
+          id="tab-conviction"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "conviction"}
+          aria-controls="panel-conviction"
+          className={`workspace-tab ${activeTab === "conviction" ? "is-active" : ""}`}
+          onClick={() => openWorkspaceTab("conviction")}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowRight") {
+              event.preventDefault();
+              openWorkspaceTab("surfaces");
+            } else if (event.key === "ArrowLeft") {
+              event.preventDefault();
+              openWorkspaceTab("maturity");
+            }
+          }}
+        >
+          <span>03</span>
+          <strong className="workspace-tab-title">
+            Conviction Locks
+            {convictionStatus === "cooldown" && convictionReadyAtMs !== null && (
+              <em className="tab-pill is-cooldown">WAIT {convictionCooldownSeconds}s</em>
+            )}
+            {convictionStatus === "loading" && (
+              <em className="tab-pill is-loading">SYNCING</em>
+            )}
+            {selectedConvictionSnapshot && (convictionAnalysis.overallRisk === "critical" || convictionAnalysis.overallRisk === "elevated") && (
+              <em className="tab-pill is-alert">{convictionAnalysis.overallRisk === "critical" ? "USURPER" : "WATCH"}</em>
+            )}
+          </strong>
+          <small>Owner locks · 18% takeover bar · usurper watch</small>
         </button>
       </div>
 
@@ -1911,6 +2208,7 @@ export default function Home() {
         </section>
       )}
 
+      {activeTab !== "conviction" && (
       <section className={`price-scenario ${priceEnabled && validTargetPrice ? "is-active" : ""}`} aria-label="Alpha price scenario">
         <div className="price-scenario-head">
           <label className="price-toggle">
@@ -1930,7 +2228,7 @@ export default function Home() {
           </span>
         </div>
         <p>
-          Model a target alpha price (e.g. a price a revenue-backed subnet intends to defend via buybacks or organic demand) to see how TAO emissions, θ-gate pass-through, and buyback crossover shift — then pick your target <code>root_prop</code> or compare all three surfaces.
+          Model a target alpha price (e.g. a price a revenue-backed subnet intends to defend via buybacks or organic demand) to see how TAO emissions, θ-gate pass-through, and buyback crossover shift — then pick your target <code>root_prop</code> or compare both surfaces.
         </p>
         {priceEnabled && (
           <div id="price-scenario-controls" className="price-scenario-controls">
@@ -2130,6 +2428,558 @@ export default function Home() {
           </div>
         )}
       </section>
+      )}
+
+      {activeTab === "conviction" && (
+        <section
+          id="panel-conviction"
+          role="tabpanel"
+          aria-labelledby="tab-conviction"
+          className="conviction-tab-panel"
+        >
+          {(!snapshot || !apiKey.trim()) && (
+            <div className="conviction-banner is-offline" role="status">
+              <div className="conviction-banner-body">
+                <span className="conviction-banner-eyebrow">TAOSTATS API KEY REQUIRED FOR LIVE CONVICTION LOCKS</span>
+                <strong>Connect a TaoStats API key to inspect live conviction locks &amp; usurper risk on SN{selectedSubnet.netuid}</strong>
+                <p>
+                  To fit within TaoStats&apos;s 5 req/min free-tier quota, connecting a key loads the 5-call live subnet snapshot in <strong>Minute 1</strong> and automatically queues the SN{selectedSubnet.netuid} <code>/v1/subnets/conviction</code> call for <strong>Minute 2</strong> after a 60-second cooldown. Takeover age-gate and threshold estimates below are already computed from the loaded snapshot.
+                </p>
+              </div>
+              <button type="button" className="conviction-cta-btn" onClick={openApiKeyDock}>
+                Connect TaoStats API key ↗
+              </button>
+            </div>
+          )}
+
+          {snapshot && apiKey.trim() && convictionStatus === "cooldown" && convictionReadyAtMs !== null && (
+            <div className="conviction-banner is-cooldown" role="status" aria-live="polite">
+              <div className="conviction-banner-body">
+                <span className="conviction-banner-eyebrow">TAOSTATS 5 REQ/MIN RATE-LIMIT WINDOW · MINUTE 1 → MINUTE 2</span>
+                <strong>
+                  Awaiting next TaoStats API window for SN{convictionTargetNetuid ?? selectedSubnet.netuid} conviction locks · {convictionCooldownSeconds}s
+                </strong>
+                <p>
+                  Minute 1 used 5/5 free-tier requests for the live subnet snapshot. The conviction locks call will fire automatically when the 60-second cooldown finishes{convictionError ? ` (${convictionError})` : "."}
+                </p>
+                <div className="conviction-cooldown-bar" role="progressbar" aria-valuenow={Math.round(convictionCooldownProgressPct)} aria-valuemin={0} aria-valuemax={100} aria-label="Rate-limit cooldown progress">
+                  <span style={{ width: `${convictionCooldownProgressPct}%` }} />
+                </div>
+              </div>
+              <button
+                type="button"
+                className="conviction-cta-btn is-secondary"
+                onClick={() => scheduleConvictionFetch(selectedSubnet.netuid, { bypassCooldown: true })}
+              >
+                Fetch now (paid key)
+              </button>
+            </div>
+          )}
+
+          {snapshot && apiKey.trim() && convictionStatus === "loading" && (
+            <div className="conviction-banner is-loading" role="status" aria-live="polite">
+              <div className="conviction-banner-body">
+                <span className="conviction-banner-eyebrow">MINUTE 2 · LIVE TAOSTATS FETCH</span>
+                <strong>Loading top conviction locks for SN{convictionTargetNetuid ?? selectedSubnet.netuid}…</strong>
+                <p>Querying <code>/v1/subnets/conviction?netuid={convictionTargetNetuid ?? selectedSubnet.netuid}&amp;limit=200&amp;order_by=conviction&amp;order_dir=desc</code>.</p>
+              </div>
+            </div>
+          )}
+
+          {snapshot && apiKey.trim() && convictionStatus === "error" && convictionError && (
+            <div className="conviction-banner is-error" role="alert">
+              <div className="conviction-banner-body">
+                <span className="conviction-banner-eyebrow">CONVICTION FETCH FAILED</span>
+                <strong>{convictionError}</strong>
+                <p>Check your TaoStats API key or wait for the 60-second rate-limit window before retrying.</p>
+              </div>
+              <button
+                type="button"
+                className="conviction-cta-btn"
+                onClick={() => scheduleConvictionFetch(selectedSubnet.netuid)}
+              >
+                Retry conviction fetch
+              </button>
+            </div>
+          )}
+
+          <div id="conviction-locks" className="conviction-kpi-grid" aria-label="Subnet ownership conviction risk summary">
+            <article>
+              <span>1-YEAR TAKEOVER AGE GATE</span>
+              <b className={convictionAnalysis.ageGatePassed === true ? "is-alert" : convictionAnalysis.ageGatePassed === false ? "is-pos" : ""}>
+                {convictionAnalysis.ageGatePassed === true
+                  ? "ELIGIBLE NOW"
+                  : convictionAnalysis.ageGatePassed === false
+                    ? `${Math.ceil(convictionAnalysis.daysUntilAgeGate ?? 0)}d PROTECTED`
+                    : "UNKNOWN"}
+              </b>
+              <small>
+                {convictionAnalysis.ageDays !== null && convictionAnalysis.registrationBlockNumber !== null
+                  ? `Age ${Math.round(convictionAnalysis.ageDays)}d (reg #${convictionAnalysis.registrationBlockNumber.toLocaleString()}) · gate at ${CONVICTION_MIN_SUBNET_AGE_BLOCKS.toLocaleString()} blks`
+                  : `Subnets must be ≥ 1 yr (${CONVICTION_MIN_SUBNET_AGE_BLOCKS.toLocaleString()} blocks) before takeover`}
+              </small>
+            </article>
+            <article>
+              <span>18% TAKEOVER THRESHOLD</span>
+              <b>{compactAlpha(convictionAnalysis.takeoverThresholdAlpha)}</b>
+              <small>
+                {selectedSubnet.spotPrice > 0
+                  ? `≈ ${compactTao(convictionAnalysis.takeoverThresholdAlpha * selectedSubnet.spotPrice)} (${compactUnsignedUsd(convictionAnalysis.takeoverThresholdAlpha * selectedSubnet.spotPrice * taoUsdRate)}) · `
+                  : ""}
+                18% of {compactAlpha(convictionAnalysis.eligibleAlpha)} {convictionAnalysis.eligibleAlphaSource === "alpha_staked" ? "staked α" : convictionAnalysis.eligibleAlphaSource === "alpha_out_net" ? "net α_out" : "total α (est.)"}
+              </small>
+            </article>
+            <article>
+              <span>OWNER CONVICTION POSITION</span>
+              <b className={selectedConvictionSnapshot && convictionAnalysis.ownerTotalConvictionAlpha <= 0 ? "is-warn" : ""}>
+                {selectedConvictionSnapshot
+                  ? `${(convictionAnalysis.ownerConvictionShare * 100).toFixed(2)}%`
+                  : "—"}
+              </b>
+              <small>
+                {selectedConvictionSnapshot
+                  ? `${compactAlpha(convictionAnalysis.ownerTotalConvictionAlpha)} conviction · ${compactAlpha(convictionAnalysis.ownerTotalLockedAlpha)} locked (${(convictionAnalysis.ownerLockedShare * 100).toFixed(2)}%)`
+                  : convictionAnalysis.ownerColdkey
+                    ? `Owner coldkey ${shortAddress(convictionAnalysis.ownerColdkey)} · awaiting conviction feed`
+                    : "Connect TaoStats key to see owner coldkey & hotkey lock"}
+              </small>
+            </article>
+            <article>
+              <span>TOP CHALLENGER / USURPER RISK</span>
+              <b className={
+                !selectedConvictionSnapshot
+                  ? ""
+                  : convictionAnalysis.overallRisk === "critical"
+                    ? "is-alert"
+                    : convictionAnalysis.overallRisk === "elevated"
+                      ? "is-warn"
+                      : "is-pos"
+              }>
+                {selectedConvictionSnapshot
+                  ? convictionAnalysis.overallRisk.toUpperCase()
+                  : "PENDING"}
+              </b>
+              <small>
+                {selectedConvictionSnapshot
+                  ? convictionAnalysis.topChallenger
+                    ? `Lead challenger ${(convictionAnalysis.topChallenger.convictionShareOfEligible * 100).toFixed(2)}% conv · ${(convictionAnalysis.topChallenger.lockedShareOfEligible * 100).toFixed(2)}% locked (${shortAddress(convictionAnalysis.topChallenger.hotkey)})`
+                    : "No non-owner conviction locks detected in top 200"
+                  : "Flags non-owner hotkeys > 18% conviction or maturing > 18% locked"}
+              </small>
+            </article>
+          </div>
+
+          {(convictionAnalysis.ownerColdkey || convictionAnalysis.ownerHotkey) && (
+            <div className="conviction-owner-strip" aria-label="Subnet owner identities">
+              <div>
+                <span>SUBNET OWNER COLDKEY</span>
+                <code>{convictionAnalysis.ownerColdkey ?? "Not reported"}</code>
+                {convictionAnalysis.ownerColdkey && (
+                  <button type="button" className="copy-key-btn" onClick={() => copyAddress(convictionAnalysis.ownerColdkey!)}>
+                    {copiedAddress === convictionAnalysis.ownerColdkey ? "Copied" : "Copy"}
+                  </button>
+                )}
+              </div>
+              <div>
+                <span>SUBNET OWNER HOTKEY</span>
+                <code>{convictionAnalysis.ownerHotkey ?? "Not reported"}</code>
+                {convictionAnalysis.ownerHotkey && (
+                  <button type="button" className="copy-key-btn" onClick={() => copyAddress(convictionAnalysis.ownerHotkey!)}>
+                    {copiedAddress === convictionAnalysis.ownerHotkey ? "Copied" : "Copy"}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          <section className="model-shell conviction-shell" aria-label="Top subnet conviction locks leaderboard">
+            <div className="model-head">
+              <div>
+                <span className="section-index">03</span>
+                <h2>Top conviction locks · SN{selectedSubnet.netuid} {selectedSubnet.name}</h2>
+                <p>
+                  {selectedConvictionSnapshot
+                    ? `${selectedConvictionSnapshot.locks.length} of ${selectedConvictionSnapshot.totalItems.toLocaleString()} locks loaded · block #${selectedConvictionSnapshot.blockNumber.toLocaleString()} · grouped by target hotkey for takeover check`
+                    : "Bittensor conviction takeover watch · single hotkey > 18% eligible α after 1-year age gate"}
+                </p>
+              </div>
+              <div className="conviction-head-actions">
+                <div className="maturity-chart-toggle" role="group" aria-label="Conviction view mode">
+                  <button
+                    type="button"
+                    className={convictionViewMode === "hotkeys" ? "is-active" : ""}
+                    aria-pressed={convictionViewMode === "hotkeys"}
+                    onClick={() => setConvictionViewMode("hotkeys")}
+                  >
+                    By Hotkey ({convictionAnalysis.hotkeyGroups.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={convictionViewMode === "locks" ? "is-active" : ""}
+                    aria-pressed={convictionViewMode === "locks"}
+                    onClick={() => setConvictionViewMode("locks")}
+                  >
+                    All Locks ({convictionAnalysis.totalLocks})
+                  </button>
+                </div>
+                {snapshot && apiKey.trim() && (
+                  <button
+                    type="button"
+                    className="conviction-refresh-btn"
+                    disabled={convictionStatus === "loading"}
+                    onClick={() => scheduleConvictionFetch(selectedSubnet.netuid)}
+                  >
+                    {convictionStatus === "loading" ? "Loading…" : "Refresh locks"}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="conviction-toolbar">
+              <div className="conviction-filter-group" role="group" aria-label="Filter conviction locks">
+                {(["all", "owner", "challengers"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={`conviction-filter-btn ${convictionFilter === mode ? "is-active" : ""}`}
+                    aria-pressed={convictionFilter === mode}
+                    onClick={() => setConvictionFilter(mode)}
+                  >
+                    {mode === "all"
+                      ? `All (${convictionViewMode === "hotkeys" ? convictionAnalysis.hotkeyGroups.length : convictionAnalysis.totalLocks})`
+                      : mode === "owner"
+                        ? `Owner (${convictionViewMode === "hotkeys" ? convictionAnalysis.ownerGroups.length : convictionAnalysis.ownerLockCount})`
+                        : `Challengers (${convictionViewMode === "hotkeys" ? convictionAnalysis.challengerGroups.length : Math.max(0, convictionAnalysis.totalLocks - convictionAnalysis.ownerLockCount)})`}
+                  </button>
+                ))}
+              </div>
+              <div className="conviction-legend" aria-hidden="true">
+                <span><i className="conv-bar-solid" /> Rolled conviction %</span>
+                <span><i className="conv-bar-locked" /> Locked mass % (maturing ceiling)</span>
+                <span><i className="conv-bar-line" /> 18% takeover threshold</span>
+              </div>
+            </div>
+
+            <div className="conviction-body">
+              {!selectedConvictionSnapshot ? (
+                <div className="conviction-empty">
+                  <strong>
+                    {convictionStatus === "cooldown" && convictionReadyAtMs !== null
+                      ? `Queued for Minute 2 · auto-loading SN${convictionTargetNetuid ?? selectedSubnet.netuid} in ${convictionCooldownSeconds}s`
+                      : convictionStatus === "loading"
+                        ? `Fetching SN${selectedSubnet.netuid} conviction locks from TaoStats…`
+                        : "No live conviction locks loaded yet"}
+                  </strong>
+                  <p>
+                    {snapshot && apiKey.trim()
+                      ? "Once loaded, each target hotkey's rolled conviction and locked alpha mass will be plotted against the 18% ownership takeover threshold, with owner coldkey/hotkey positions highlighted."
+                      : "Connect your TaoStats API key in the lower-left dock to load live subnet conviction locks. Minute 1 fetches the 5-call emissions snapshot; Minute 2 automatically fetches conviction locks after the 60-second free-tier cooldown."}
+                  </p>
+                </div>
+              ) : (() => {
+                const filteredGroups = convictionAnalysis.hotkeyGroups.filter((group) => {
+                  if (convictionFilter === "owner") return group.riskStatus === "owner";
+                  if (convictionFilter === "challengers") return group.riskStatus !== "owner";
+                  return true;
+                });
+                const filteredLocks = selectedConvictionSnapshot.locks.filter((lock) => {
+                  const isOwner = lock.isOwnerColdkey
+                    || lock.isOwnerHotkey
+                    || (convictionAnalysis.ownerColdkey !== null && lock.coldkey === convictionAnalysis.ownerColdkey)
+                    || (convictionAnalysis.ownerHotkey !== null && lock.hotkey === convictionAnalysis.ownerHotkey);
+                  if (convictionFilter === "owner") return isOwner;
+                  if (convictionFilter === "challengers") return !isOwner;
+                  return true;
+                });
+                const maxShareAxis = Math.max(
+                  0.25,
+                  ...convictionAnalysis.hotkeyGroups.map((g) => Math.max(g.convictionShareOfEligible, g.lockedShareOfEligible) * 1.12),
+                );
+                const thresholdMarkerPct = Math.min(96, (CONVICTION_TAKEOVER_SHARE / maxShareAxis) * 100);
+
+                if (convictionViewMode === "hotkeys") {
+                  if (!filteredGroups.length) {
+                    return (
+                      <div className="conviction-empty">
+                        <strong>No {convictionFilter === "all" ? "" : `${convictionFilter} `}conviction locks found on SN{selectedSubnet.netuid}</strong>
+                        <p>
+                          {convictionFilter === "owner"
+                            ? "Warning: neither the owner coldkey nor owner hotkey appears in the top 200 conviction locks for this subnet."
+                            : "No active conviction locks matched this filter in TaoStats' current snapshot."}
+                        </p>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="conviction-table-wrap">
+                      <table className="conviction-table">
+                        <thead>
+                          <tr>
+                            <th>#</th>
+                            <th>Target Hotkey</th>
+                            <th>Role / Risk</th>
+                            <th>Progress vs 18% Takeover Bar</th>
+                            <th>Rolled Conviction</th>
+                            <th>Locked α (Ceiling)</th>
+                            <th>Locked Value</th>
+                            <th>Lock Mode</th>
+                            <th>Coldkeys</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredGroups.map((group, idx) => {
+                            const expanded = Boolean(expandedHotkeys[group.hotkey]);
+                            const convPctWidth = Math.min(100, (group.convictionShareOfEligible / maxShareAxis) * 100);
+                            const lockedPctWidth = Math.min(100, (group.lockedShareOfEligible / maxShareAxis) * 100);
+                            return [
+                              <tr
+                                key={group.hotkey}
+                                className={`conviction-row is-${group.riskStatus}`}
+                              >
+                                <td className="conv-rank">{idx + 1}</td>
+                                <td>
+                                  <div className="conv-key-cell">
+                                    <code title={group.hotkey}>{shortAddress(group.hotkey)}</code>
+                                    <button
+                                      type="button"
+                                      className="copy-key-btn is-dark"
+                                      onClick={() => copyAddress(group.hotkey)}
+                                    >
+                                      {copiedAddress === group.hotkey ? "✓" : "Copy"}
+                                    </button>
+                                  </div>
+                                  {group.isOwnerHotkey && <span className="conv-subtag">Subnet owner hotkey</span>}
+                                  {!group.isOwnerHotkey && group.hasOwnerColdkey && <span className="conv-subtag">Backed by owner coldkey</span>}
+                                </td>
+                                <td>
+                                  <span className={`conv-risk-pill is-${group.riskStatus}`}>
+                                    {riskStatusLabel(group.riskStatus)}
+                                  </span>
+                                </td>
+                                <td className="conv-bar-cell">
+                                  <div
+                                    className="conv-meter"
+                                    role="img"
+                                    aria-label={`Rolled conviction ${(group.convictionShareOfEligible * 100).toFixed(2)} percent, locked mass ${(group.lockedShareOfEligible * 100).toFixed(2)} percent vs 18 percent takeover bar`}
+                                  >
+                                    <span className="conv-meter-locked" style={{ width: `${lockedPctWidth}%` }} />
+                                    <span className={`conv-meter-conv is-${group.riskStatus}`} style={{ width: `${convPctWidth}%` }} />
+                                    <i className="conv-meter-threshold" style={{ left: `${thresholdMarkerPct}%` }} title="18% ownership takeover bar" />
+                                  </div>
+                                  <small className="conv-meter-caption">
+                                    {(group.convictionShareOfEligible * 100).toFixed(2)}% conv · {(group.lockedShareOfEligible * 100).toFixed(2)}% locked
+                                  </small>
+                                </td>
+                                <td>
+                                  <strong>{compactAlpha(group.totalConvictionAlpha)}</strong>
+                                  <em>{(group.convictionMaturityRatio * 100).toFixed(0)}% matured</em>
+                                </td>
+                                <td>
+                                  <strong>{compactAlpha(group.totalLockedAlpha)}</strong>
+                                  <em>{(group.lockedShareOfEligible * 100).toFixed(2)}% eligible</em>
+                                </td>
+                                <td>
+                                  <strong>{compactTao(group.totalLockedTao)}</strong>
+                                  <em>{compactUnsignedUsd(group.totalLockedTao * taoUsdRate)}</em>
+                                </td>
+                                <td>
+                                  <span className={`conv-mode-pill ${group.allPerpetual ? "is-perpetual" : group.perpetualLockedAlpha > 0 ? "is-mixed" : "is-decaying"}`}>
+                                    {group.allPerpetual ? "Perpetual" : group.perpetualLockedAlpha > 0 ? "Mixed" : "Decaying"}
+                                  </span>
+                                </td>
+                                <td>
+                                  <button
+                                    type="button"
+                                    className="conv-expand-btn"
+                                    aria-expanded={expanded}
+                                    onClick={() => setExpandedHotkeys((current) => ({
+                                      ...current,
+                                      [group.hotkey]: !current[group.hotkey],
+                                    }))}
+                                  >
+                                    {group.lockCount} {group.lockCount === 1 ? "lock" : "locks"} {expanded ? "▴" : "▾"}
+                                  </button>
+                                </td>
+                              </tr>,
+                              expanded ? (
+                                <tr key={`${group.hotkey}-detail`} className="conv-detail-row">
+                                  <td colSpan={9}>
+                                    <div className="conv-subtable-wrap">
+                                      <div className="conv-subtable-head">
+                                        <span>CONTRIBUTING COLDKEYS LOCKED TO {shortAddress(group.hotkey)}</span>
+                                        <small>{group.lockCount} coldkey {group.lockCount === 1 ? "position" : "positions"} · {compactAlpha(group.perpetualLockedAlpha)} perpetual / {compactAlpha(group.decayingLockedAlpha)} decaying</small>
+                                      </div>
+                                      <table className="conv-subtable">
+                                        <thead>
+                                          <tr>
+                                            <th>Coldkey</th>
+                                            <th>Owner Flag</th>
+                                            <th>Rolled Conviction</th>
+                                            <th>Locked α</th>
+                                            <th>Locked τ</th>
+                                            <th>Mode</th>
+                                          </tr>
+                                        </thead>
+                                        <tbody>
+                                          {group.locks.map((lock) => (
+                                            <tr key={`${lock.coldkey}-${lock.hotkey}`}>
+                                              <td>
+                                                <div className="conv-key-cell">
+                                                  <code title={lock.coldkey}>{shortAddress(lock.coldkey)}</code>
+                                                  <button
+                                                    type="button"
+                                                    className="copy-key-btn is-dark"
+                                                    onClick={() => copyAddress(lock.coldkey)}
+                                                  >
+                                                    {copiedAddress === lock.coldkey ? "✓" : "Copy"}
+                                                  </button>
+                                                </div>
+                                              </td>
+                                              <td>
+                                                {lock.isOwnerColdkey || (convictionAnalysis.ownerColdkey !== null && lock.coldkey === convictionAnalysis.ownerColdkey)
+                                                  ? <span className="conv-risk-pill is-owner">Owner Coldkey</span>
+                                                  : <span className="conv-subtag">External staker</span>}
+                                              </td>
+                                              <td>{compactAlpha(lock.convictionAlpha)} ({convictionAnalysis.eligibleAlpha > 0 ? `${((lock.convictionAlpha / convictionAnalysis.eligibleAlpha) * 100).toFixed(2)}%` : "0.00%"})</td>
+                                              <td>{compactAlpha(lock.amountLockedAlpha)}</td>
+                                              <td>{compactTao(lock.amountTao)}</td>
+                                              <td>
+                                                <span className={`conv-mode-pill ${lock.perpetual ? "is-perpetual" : "is-decaying"}`}>
+                                                  {lock.perpetual ? "Perpetual" : "Decaying"}
+                                                </span>
+                                              </td>
+                                            </tr>
+                                          ))}
+                                        </tbody>
+                                      </table>
+                                    </div>
+                                  </td>
+                                </tr>
+                              ) : null,
+                            ];
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                }
+
+                if (!filteredLocks.length) {
+                  return (
+                    <div className="conviction-empty">
+                      <strong>No individual locks matched this filter on SN{selectedSubnet.netuid}</strong>
+                      <p>Switch filter to All to see every conviction lock reported by TaoStats.</p>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="conviction-table-wrap">
+                    <table className="conviction-table">
+                      <thead>
+                        <tr>
+                          <th>#</th>
+                          <th>Coldkey</th>
+                          <th>Target Hotkey</th>
+                          <th>Owner Match</th>
+                          <th>Rolled Conviction</th>
+                          <th>Locked α</th>
+                          <th>Locked τ / USD</th>
+                          <th>Mode</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredLocks.map((lock, idx) => {
+                          const isOwnerCk = lock.isOwnerColdkey
+                            || (convictionAnalysis.ownerColdkey !== null && lock.coldkey === convictionAnalysis.ownerColdkey);
+                          const isOwnerHk = lock.isOwnerHotkey
+                            || (convictionAnalysis.ownerHotkey !== null && lock.hotkey === convictionAnalysis.ownerHotkey);
+                          const convShare = convictionAnalysis.eligibleAlpha > 0
+                            ? (lock.convictionAlpha / convictionAnalysis.eligibleAlpha) * 100
+                            : 0;
+                          return (
+                            <tr key={`${lock.coldkey}-${lock.hotkey}-${idx}`} className={`conviction-row ${isOwnerCk || isOwnerHk ? "is-owner" : ""}`}>
+                              <td className="conv-rank">{idx + 1}</td>
+                              <td>
+                                <div className="conv-key-cell">
+                                  <code title={lock.coldkey}>{shortAddress(lock.coldkey)}</code>
+                                  <button type="button" className="copy-key-btn is-dark" onClick={() => copyAddress(lock.coldkey)}>
+                                    {copiedAddress === lock.coldkey ? "✓" : "Copy"}
+                                  </button>
+                                </div>
+                              </td>
+                              <td>
+                                <div className="conv-key-cell">
+                                  <code title={lock.hotkey}>{shortAddress(lock.hotkey)}</code>
+                                  <button type="button" className="copy-key-btn is-dark" onClick={() => copyAddress(lock.hotkey)}>
+                                    {copiedAddress === lock.hotkey ? "✓" : "Copy"}
+                                  </button>
+                                </div>
+                              </td>
+                              <td>
+                                {isOwnerCk && isOwnerHk ? (
+                                  <span className="conv-risk-pill is-owner">Owner CK + HK</span>
+                                ) : isOwnerCk ? (
+                                  <span className="conv-risk-pill is-owner">Owner Coldkey</span>
+                                ) : isOwnerHk ? (
+                                  <span className="conv-risk-pill is-owner">Owner Hotkey</span>
+                                ) : (
+                                  <span className="conv-subtag">Challenger / Staker</span>
+                                )}
+                              </td>
+                              <td>
+                                <strong>{compactAlpha(lock.convictionAlpha)}</strong>
+                                <em>{convShare.toFixed(2)}% eligible</em>
+                              </td>
+                              <td>
+                                <strong>{compactAlpha(lock.amountLockedAlpha)}</strong>
+                                <em>{lock.amountLockedAlpha > 0 ? `${Math.min(100, (lock.convictionAlpha / lock.amountLockedAlpha) * 100).toFixed(0)}% matured` : "0%"}</em>
+                              </td>
+                              <td>
+                                <strong>{compactTao(lock.amountTao)}</strong>
+                                <em>{compactUnsignedUsd(lock.amountTao * taoUsdRate)}</em>
+                              </td>
+                              <td>
+                                <span className={`conv-mode-pill ${lock.perpetual ? "is-perpetual" : "is-decaying"}`}>
+                                  {lock.perpetual ? "Perpetual" : "Decaying"}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
+            </div>
+          </section>
+
+          <section className="conviction-rules-card" aria-label="How Bittensor conviction route takeovers work">
+            <article>
+              <span>01 · 18% SINGLE-HOTKEY BAR</span>
+              <strong>Aggregated per target hotkey</strong>
+              <p>
+                Multiple coldkeys can lock alpha toward the same target hotkey. Under <code>change_subnet_owner_if_needed</code>, if one non-owner hotkey&apos;s rolled conviction exceeds <strong>18% of eligible alpha</strong> (and leads), that hotkey&apos;s coldkey takes over subnet ownership.
+              </p>
+            </article>
+            <article>
+              <span>02 · MATURING USURPER SIGNAL</span>
+              <strong>Locked mass reveals future challengers early</strong>
+              <p>
+                Conviction starts at zero when locked and ramps asymptotically toward locked mass along a ~62-day half-life. Any non-owner hotkey whose <strong>locked mass exceeds 18%</strong> is flagged as <em>Maturing &gt; 18%</em> before takeover actually triggers.
+              </p>
+            </article>
+            <article>
+              <span>03 · RATE-LIMIT AWARE FETCH</span>
+              <strong>5 snapshot calls in Minute 1 · conviction in Minute 2</strong>
+              <p>
+                Free-tier TaoStats keys allow 5 requests/min. Loading live uses 5/5 slots for the core emissions snapshot, then waits out a 60-second cooldown before automatically pulling <code>/v1/subnets/conviction</code> in Minute 2 (leaving 4 more instant subnet checks that minute).
+              </p>
+            </article>
+          </section>
+        </section>
+      )}
 
       {activeTab === "maturity" && maturityProjection && (
         <section
@@ -2551,7 +3401,7 @@ export default function Home() {
       <section className="selector-band is-secondary-selector" aria-label="Network theta gate visualization">
         <div>
           <span>NETWORK THETA GATE · VISUALIZATION <em className="ownership-tag is-chain">Chain-controlled</em></span>
-          <p id="gate-description">Applies to every subnet and all three sections. The midpoint stays fixed as scenario sliders move.</p>
+          <p id="gate-description">Applies to every subnet and both emission surfaces. The midpoint stays fixed as scenario sliders move.</p>
           <p role="status">{effectiveGateRank === 0 ? "Gate off · burn-adjusted demand is redistributed without Hill gating."
             : `Rank ${effectiveGateRank} midpoint · θ ${(gateBar * 100).toFixed(3)}% of burn-adjusted demand.`}</p>
           <p>Controlled by the chain (governance/root) — subnet owners cannot change the theta gate. Changing rank here is purely for visualisation (Finney currently runs rank {defaultGateRank}, compiled default 32).</p>
@@ -2592,7 +3442,7 @@ export default function Home() {
             {activeWeights.gamma > 0.0005 && ` · Gamma ${(activeWeights.gamma * 100).toFixed(1)}%`}
           </span>
         </div>
-        <p>Directly settable by the subnet owner on-chain (within Bittensor&apos;s eTAO caps, adjustable every 360 blocks since v494) away from the historical 18 / 41 / 41 alpha split. Outgoing Gamma emission is auto-sold by the chain on this subnet&apos;s AMM at epoch to buy &amp; burn target-subnet alpha. Lock any slot(s) to hold them fixed while dialing paired values. Changing emission weights updates miner liquidation, Gamma auto-sells, and net chain-buy pressure (section 01), while miner-slot changes also update gross gap (section 03) without changing current-block pool TAO or price-neutral LP (section 02).</p>
+        <p>Directly settable by the subnet owner on-chain (within Bittensor&apos;s eTAO caps, adjustable every 360 blocks since v494) away from the historical 18 / 41 / 41 alpha split. Outgoing Gamma emission is auto-sold by the chain on this subnet&apos;s AMM at epoch to buy &amp; burn target-subnet alpha. Lock any slot(s) to hold them fixed while dialing paired values. Changing emission weights updates miner liquidation, Gamma auto-sells, and net chain-buy pressure (section 01) without changing current-block pool TAO or price-neutral LP (section 02).</p>
 
         <div
           className="split-bar"
@@ -2787,7 +3637,6 @@ export default function Home() {
             subnets={scenarioSubnets}
             gateBar={gateBar}
             gateExponent={gateExponent}
-            taoUsdRate={taoUsdRate}
             subnet={selectedSubnet}
             burn={burn}
             share={taoShare}
@@ -2818,7 +3667,7 @@ export default function Home() {
             />
             <p className="linked-note" id="linked-note-pressure"><i /> {emissionsCurrentlyOff
               ? "TAO emissions are currently disabled on this subnet (0% share). Toggle Preview if emissions were enabled above to explore live routing."
-              : "Synced with section 03. Moving TAO emission solves for the miner-burn value that produces it."}</p>
+              : "Bidirectionally linked. Moving TAO emission solves for the miner-burn value that produces it."}</p>
             <div className="alpha-result chain-buy-result">
               <span>NET CHAIN-BUY PRESSURE / DAY</span>
               <div className={`chain-buy-result-values ${netBuyTaoPerDay >= 0 ? "positive" : "negative"}`}>
@@ -2851,7 +3700,11 @@ export default function Home() {
               <div><span>GAMMA EMISSION SHARE</span><b>{(gammaShare * 100).toFixed(1)}%</b></div>
               <div><span>TOTAL TAO ALLOCATION / DAY</span><b>{compactTao(totalTaoPerDay)}</b></div>
               <div><span>PRICE-NEUTRAL LP TAO / DAY</span><b>{compactTao(liquidityTaoPerDay)}</b></div>
+              <div><span>TOTAL ALPHA EMISSION / DAY</span><b>{compactTao(totalAlphaEmissionTaoPerDay)}</b></div>
+              <div><span>TAO / BLOCK</span><b>{taoPerBlock.toFixed(5)} τ</b></div>
+              <div><span>{priceEnabled && validTargetPrice && emaMode !== "fixed" ? "SCENARIO EMA PRICE" : "EMA PRICE"}</span><b>{selectedSubnet.emaPrice.toFixed(6)}</b></div>
             </div>
+            <button className="reset-scenario" type="button" onClick={resetScenario}>Reset to reference burn ↗</button>
             <p className="cap-note">The LP portion is paired with newly minted α_in. Net pressure subtracts 100% liquidation of post-burn miner alpha ({(minerShare * 100).toFixed(1)}% miner slot){gammaShare > 0 ? ` plus chain-executed outgoing Gamma emission sells (${(gammaShare * 100).toFixed(1)}% Gamma slot, ${compactLiquidationUsd(gammaSellUsdPerDay)}/day swapped to buy & burn target-subnet alpha at epoch)` : " and any chain-executed outgoing Gamma emission sell"} at spot, while ignoring owner and validator emission allocations.</p>
             <details className="lp-helper">
               <summary>Why LP TAO is fixed &amp; how owners reduce it</summary>
@@ -2890,7 +3743,6 @@ export default function Home() {
             subnets={scenarioSubnets}
             gateBar={gateBar}
             gateExponent={gateExponent}
-            taoUsdRate={taoUsdRate}
             subnet={selectedSubnet}
             burn={burn}
             share={taoShare}
@@ -2917,85 +3769,9 @@ export default function Home() {
         </div>
       </section>
 
-      <section className="model-shell" id="value-surface">
-        <div className="model-head">
-          <div>
-            <span className="section-index">03</span>
-            <h2>Gross allocation value gap</h2>
-            <p>Accounting comparison: total TAO allocation − miner liquidation value · USD / day</p>
-          </div>
-          <div className="subnet-chip"><b>SN{selectedSubnet.netuid}</b><span>{selectedSubnet.name}</span></div>
-        </div>
-        <div className="model-clarifier" role="note">
-          <strong>NOT NET MARKET PRESSURE</strong>
-          <span>{gammaShare > 0
-            ? `This gross figure counts price-neutral LP TAO alongside chain buys and excludes ${compactLiquidationUsd(gammaSellUsdPerDay)}/day of outgoing Gamma auto-sells.`
-            : "This gross figure counts price-neutral LP TAO alongside chain buys and excludes outgoing Gamma emission sells."}</span>
-          <a href="#chain-buys">See the real net buy/sell pressure in section 01 ↑</a>
-        </div>
-        <div className="workspace-grid">
-          <IsometricSurface
-            mode="difference"
-            subnets={scenarioSubnets}
-            gateBar={gateBar}
-            gateExponent={gateExponent}
-            taoUsdRate={taoUsdRate}
-            subnet={selectedSubnet}
-            burn={burn}
-            share={taoShare}
-            maxShare={maxShare}
-          />
-          <aside className="control-panel">
-            <div className="control-title"><span>LINKED SCENARIO</span><b>03</b></div>
-            <Slider
-              label="Miner burn"
-              value={burnPercent}
-              display={`${burnPercent.toFixed(1)}%`}
-              min={0}
-              max={100}
-              step={0.1}
-              onChange={setBurnPercent}
-              describedBy="linked-note"
-            />
-            <Slider
-              label="TAO emission"
-              value={sharePercent}
-              display={emissionsCurrentlyOff ? "0.000% (off)" : `${sharePercent.toFixed(3)}%`}
-              min={0}
-              max={maxSharePercent}
-              step={Math.max(0.001, maxSharePercent / 500)}
-              onChange={setSharePercent}
-              describedBy="linked-note"
-              disabled={emissionsCurrentlyOff}
-            />
-            <p className="linked-note" id="linked-note"><i /> {emissionsCurrentlyOff
-              ? "TAO emissions are currently disabled on this subnet (0% share). Toggle Preview if emissions were enabled above to solve burn-to-share."
-              : "Bidirectionally linked. Moving TAO emission solves for the miner-burn value that produces it."}</p>
-            <div className="scenario-result">
-              <span>GROSS GAP · ACCOUNTING VIEW</span>
-              <b className={grossAllocationGapUsd >= 0 ? "positive" : "negative"}>{compactUsd(grossAllocationGapUsd)}</b>
-              <small>{grossAllocationGapUsd > 0
-                ? "Total TAO allocation exceeds miner liquidation"
-                : grossAllocationGapUsd < 0
-                  ? "Miner liquidation exceeds total TAO allocation"
-                  : "Total TAO allocation and miner liquidation are equal"} per day · not net price pressure</small>
-            </div>
-            <div className="metric-pair">
-              <div><span>MINER LIQUIDATION VALUE / DAY</span><b>{compactLiquidationUsd(minerUsd)}</b></div>
-              <div><span>MINER EMISSION SHARE</span><b>{(minerShare * 100).toFixed(1)}%</b></div>
-              <div><span>TOTAL ALPHA EMISSION / DAY</span><b>{compactTao(totalAlphaEmissionTaoPerDay)}</b></div>
-              <div><span>GROSS TAO ALLOCATION VALUE / DAY</span><b>{compactUnsignedUsd(taoUsd)}</b></div>
-              <div><span>TAO / BLOCK</span><b>{taoPerBlock.toFixed(5)} τ</b></div>
-              <div><span>{priceEnabled && validTargetPrice && emaMode !== "fixed" ? "SCENARIO EMA PRICE" : "EMA PRICE"}</span><b>{selectedSubnet.emaPrice.toFixed(6)}</b></div>
-            </div>
-            <button className="reset-scenario" type="button" onClick={resetScenario}>Reset to reference burn ↗</button>
-          </aside>
-        </div>
-      </section>
-
       <section className="method" id="method">
         <div className="method-intro">
-          <span className="eyebrow">MODEL NOTES / 04</span>
+          <span className="eyebrow">MODEL NOTES / 03</span>
           <h2>What the surfaces mean.</h2>
           <p>Each canvas is an isometric height mesh: miner burn and TAO emission form the floor, while elevation and colour carry the relative modeled result. The white line is the subset the network can actually produce; the ring marks your current scenario.</p>
         </div>
@@ -3011,9 +3787,9 @@ export default function Home() {
             <p>Burn-adjusted demand is renormalized across every eligible subnet, {effectiveGateRank === 0 ? "with Hill gating disabled" : `passed through the fixed rank-${effectiveGateRank} Hill gate`}, then redistributed over enabled subnets.</p>
           </article>
           <article>
-            <span>03 · GROSS VALUE GAP</span>
-            <code>gross Δ$ = total TAO value − miner liquidation</code>
-            <p>This accounting comparison includes price-neutral LP injection, so it is explicitly not a measure of net buy or sell pressure.</p>
+            <span>03 · NET PRESSURE</span>
+            <code>tao_net = tao_buy − (miner α + gamma α) × price</code>
+            <p>Section one shows the market-impact view by subtracting 100% liquidation of each subnet&apos;s post-burn miner slot plus any chain-executed outgoing Gamma emission sell (swapped for TAO on the subnet&apos;s AMM at epoch to buy &amp; burn target-subnet alpha) from chain buys, while excluding owner and validator emission allocations.</p>
           </article>
           <article>
             <span>04 · ALPHA CAP</span>
@@ -3021,14 +3797,14 @@ export default function Home() {
             <p>The second surface shows the price-neutral injection after the protocol&apos;s root-proportion cap.</p>
           </article>
           <article>
-            <span>05 · NET PRESSURE</span>
-            <code>tao_net = tao_buy − (miner α + gamma α) × price</code>
-            <p>Section one shows the market-impact view by subtracting 100% liquidation of each subnet&apos;s post-burn miner slot plus any chain-executed outgoing Gamma emission sell (swapped for TAO on the subnet&apos;s AMM at epoch to buy &amp; burn target-subnet alpha) from chain buys, while excluding owner and validator emission allocations.</p>
+            <span>05 · ROUTING SPLIT</span>
+            <code>tao_alloc = tao_LP + tao_buy</code>
+            <p>Price-neutral LP injection absorbs TAO up to the root-proportion cap; every TAO above that cap routes directly into protocol chain buys.</p>
           </article>
           <article>
-            <span>06 · RECONCILIATION</span>
-            <code>tao_alloc = tao_LP + tao_buy</code>
-            <p>The total TAO value in section three contains both routes; section one isolates only the chain-buy surplus.</p>
+            <span>06 · CONVICTION TAKEOVER</span>
+            <code>conviction_hk &gt; 18% × eligible α</code>
+            <p>In tab 03, once a subnet passes its 1-year age gate (2,629,800 blocks), a single hotkey accumulating &gt; 18% of eligible alpha in rolled conviction takes over subnet ownership.</p>
           </article>
         </div>
       </section>
@@ -3085,6 +3861,7 @@ export default function Home() {
               <label htmlFor="taostats-api-key">API key</label>
               <div className="api-key-input">
                 <input
+                  ref={apiKeyInputRef}
                   id="taostats-api-key"
                   type={showApiKey ? "text" : "password"}
                   value={apiKey}
@@ -3092,6 +3869,9 @@ export default function Home() {
                     setApiKey(event.target.value);
                     setApiKeyStatus("idle");
                     setApiKeyMessage("");
+                    setSnapshotReadyAtMs(null);
+                    setConvictionReadyAtMs(null);
+                    setConvictionStatus("idle");
                   }}
                   placeholder="tao-••••••••:••••••••"
                   autoComplete="off"
@@ -3103,13 +3883,20 @@ export default function Home() {
               </div>
               <div className="api-key-actions">
                 <p className={`api-key-status ${apiKeyStatus}`} aria-live="polite">
-                  {apiKeyStatus === "loading" && "Loading live TaoStats feeds…"}
-                  {apiKeyStatus === "live" && snapshot && `Live · blocks ${snapshot.blockMin.toLocaleString()}–${snapshot.blockMax.toLocaleString()}`}
+                  {apiKeyStatus === "loading" && "Loading live TaoStats feeds (5/5)…"}
+                  {apiKeyStatus === "cooldown" && snapshotReadyAtMs !== null && `Rate-limit cooldown · snapshot in ${snapshotCooldownSeconds}s`}
+                  {apiKeyStatus === "live" && snapshot && (
+                    convictionStatus === "cooldown" && convictionReadyAtMs !== null
+                      ? `Live · conviction locks in ${convictionCooldownSeconds}s`
+                      : convictionStatus === "loading"
+                        ? `Live · loading SN${convictionTargetNetuid ?? selectedSubnet.netuid} conviction…`
+                        : `Live · blocks ${snapshot.blockMin.toLocaleString()}–${snapshot.blockMax.toLocaleString()}`
+                  )}
                   {apiKeyStatus === "invalid" && (apiKeyMessage || "Key invalid or TaoStats unreachable")}
-                  {apiKeyStatus === "idle" && (snapshot ? "Snapshot retained · reload to refresh" : "Held in memory only · never stored")}
+                  {apiKeyStatus === "idle" && (snapshot ? "Snapshot retained · reload to refresh" : "Held in memory only · 5 req/min aware")}
                 </p>
-                <button type="button" className="verify-key" onClick={loadLiveSnapshot} disabled={!apiKey.trim() || apiKeyStatus === "loading"}>
-                  {snapshot ? "Refresh live" : "Load live"}
+                <button type="button" className="verify-key" onClick={() => void loadLiveSnapshot()} disabled={!apiKey.trim() || apiKeyStatus === "loading"}>
+                  {apiKeyStatus === "cooldown" ? `Queued (${snapshotCooldownSeconds}s)` : snapshot ? "Refresh live" : "Load live"}
                 </button>
               </div>
             </div>
@@ -3129,9 +3916,13 @@ export default function Home() {
             <small className={snapshot ? "is-live" : ""}>
               {apiKeyStatus === "loading"
                 ? "LOADING…"
-                : snapshot
-                  ? "LIVE · REFRESH"
-                  : "CONNECT ↗"}
+                : apiKeyStatus === "cooldown" && snapshotReadyAtMs !== null
+                  ? `WAIT ${snapshotCooldownSeconds}s`
+                  : snapshot && convictionStatus === "cooldown" && convictionReadyAtMs !== null
+                    ? `LIVE · LOCKS ${convictionCooldownSeconds}s`
+                    : snapshot
+                      ? "LIVE · REFRESH"
+                      : "CONNECT ↗"}
             </small>
           </button>
         )}

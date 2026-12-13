@@ -31,12 +31,14 @@ test("server-renders the Tensor Lens emissions dashboard", async () => {
   const html = await response.text();
   assert.match(html, /Tensor Lens — Bittensor Emissions Lab/i);
   assert.match(html, /See where emission/);
-  assert.match(html, /Gross allocation value gap/);
-  assert.match(html, /Accounting comparison.*total TAO allocation.*miner liquidation value/i);
-  assert.match(html, /NOT NET MARKET PRESSURE/i);
-  assert.match(html, /GROSS GAP.*ACCOUNTING VIEW/i);
+  assert.doesNotMatch(html, /Gross allocation value gap/);
+  assert.doesNotMatch(html, /NOT NET MARKET PRESSURE/i);
+  assert.doesNotMatch(html, /GROSS GAP.*ACCOUNTING VIEW/i);
   assert.match(html, /Alpha injection after cap/);
   assert.match(html, /Net chain-buy pressure/);
+  assert.match(html, /id="tab-conviction"/);
+  assert.match(html, /Conviction Locks/);
+  assert.match(html, /18% takeover bar/);
   assert.match(html, /isometric height mesh/i);
   assert.match(html, /SHIFT \+ DRAG.*MOVE/i);
   assert.match(html, /X axis is miner burn.*Y axis is TAO emission.*Z axis is the modeled result/i);
@@ -96,6 +98,7 @@ test("ships finished metadata, data, and social preview", async () => {
   assert.match(page, /Y · TAO EMISSION/);
   assert.match(page, /calculateTaoShare/);
   assert.match(page, /\/api\/taostats\/snapshot/);
+  assert.match(page, /\/api\/taostats\/conviction/);
   assert.match(layout, /openGraph/);
   assert.match(layout, /twitter/);
   assert.doesNotMatch(packageJson, /react-loading-skeleton/);
