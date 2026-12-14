@@ -280,6 +280,7 @@ a { color: inherit; }
 .price-scenario-controls { display: grid; gap: 16px; margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
 .price-input-row { display: flex; flex-wrap: wrap; align-items: end; gap: 14px 24px; }
 .price-field { display: grid; gap: 8px; font: 700 .78rem/1.2 monospace; letter-spacing: .04em; width: min(100%, 260px); }
+.price-field.is-rank-field { width: min(100%, 190px); }
 .price-field input { width: 100%; min-width: 0; padding: 10px; border: 1px solid var(--ink); background: var(--paper); font: 700 .88rem monospace; }
 .price-field input[aria-invalid="true"] { border-color: #a32347; }
 .price-reference { display: grid; gap: 6px; font: .76rem/1.35 monospace; color: #545149; overflow-wrap: anywhere; flex: 1 1 220px; }
