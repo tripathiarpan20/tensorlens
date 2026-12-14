@@ -342,6 +342,15 @@ a { color: inherit; }
 .ownership-tag.is-chain { background: rgba(18,18,18,.08); color: #3d3a33; }
 .ownership-tag.is-owner { background: rgba(87,68,255,.1); border-color: var(--blue); color: var(--blue); }
 .ownership-tag.is-indirect { background: rgba(255,159,67,.16); border-color: #9e5800; color: #7a4200; }
+.ownership-tag.is-emergent { background: rgba(18,18,18,.04); border-style: dashed; border-color: #6b675e; color: #545047; }
+.root-prop-controls { gap: 14px; }
+.root-prop-gauge-label { display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; font: 700 .7rem/1.2 monospace; text-transform: uppercase; letter-spacing: .06em; }
+.root-prop-gauge-label output { font-size: 1rem; color: var(--ink); }
+.root-prop-gauge-label input[type="range"] { grid-column: 1 / -1; width: 100%; accent-color: var(--pink); }
+.root-prop-gauge-track { grid-column: 1 / -1; height: 8px; border: 1px solid var(--ink); background: rgba(18,18,18,.08); overflow: hidden; }
+.root-prop-gauge-track span { display: block; height: 100%; background: linear-gradient(90deg, var(--acid), var(--orange) 52%, var(--pink)); }
+.root-prop-gauge-min, .root-prop-gauge-max { font: 700 .56rem/1.2 monospace; color: #6e6b63; text-transform: none; letter-spacing: .03em; }
+.root-prop-gauge-max { text-align: right; }
 .split-burn-note { margin: 0; font: .66rem/1.45 monospace; color: #524f47; }
 .split-status { padding: 10px 12px; border: 1px solid; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font: .66rem/1.4 monospace; }
 .split-status strong { letter-spacing: .09em; }

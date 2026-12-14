@@ -774,6 +774,22 @@ test("outgoing Gamma emission models chain-executed AMM sells, editable split sl
   const postHalving = sn3Proj.series.find((pt) => pt.totalAlpha >= 10_500_000);
   assert.ok(postHalving, "expected SN3 3Y maturity trajectory to cross the 10.5M alpha halving");
   assert.ok(Math.abs(postHalving.sellTaoPerDay - preHalving.sellTaoPerDay * 0.5) < 1e-6);
+
+  // Hypothetical higher starting root_prop (e.g. 95% -> 60% present) uses implied alpha and preserves network x.
+  const hypoAlpha = alphaForRootProportion(0.95, x);
+  const hypoToPresent = projectRootPropMaturity({
+    currentAlpha: hypoAlpha,
+    currentRootProportion: 0.95,
+    rootStakeWeight: x,
+    taoPerBlock: 50 / 7200,
+    spotPrice: 0.02,
+    minerShare: 0.41,
+    minerBurn: 0,
+    targetRootProportion: 0.60,
+  });
+  assert.ok(Math.abs(hypoToPresent.baseRootStakeWeight - x) / x < 1e-6);
+  assert.ok(Math.abs(hypoToPresent.currentRootProportion - 0.95) < 1e-6);
+  assert.ok(hypoToPresent.targetEtaDays !== null && hypoToPresent.targetEtaDays > 30);
 });
 
 test("buildConvictionSnapshot normalizes RAO base units and owner flags", () => {

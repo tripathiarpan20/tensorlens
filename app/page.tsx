@@ -20,6 +20,7 @@ import {
 import {
   aggregateSubnetConviction,
   alphaEmissionRate,
+  alphaForRootProportion,
   applyAlphaPriceScenario,
   buildEmissionWeightPreset,
   buildSimulationNetwork,
@@ -1224,6 +1225,14 @@ export default function Home() {
     () => resolveSubnetEmissionWeights(baseSelectedSubnet),
     [baseSelectedSubnet],
   );
+  const [rootPropScenarioEnabled, setRootPropScenarioEnabled] = useState(false);
+  const [hypotheticalRootPropPct, setHypotheticalRootPropPct] = useState(referenceSubnet.rootProportion * 100);
+  const effectiveRootPropOverride = rootPropScenarioEnabled && activeTab !== "conviction"
+    ? Math.min(1, Math.max(0.05, hypotheticalRootPropPct / 100))
+    : null;
+  const hypotheticalTotalAlpha = effectiveRootPropOverride !== null
+    ? Math.min(20_999_999, Math.max(0, alphaForRootProportion(effectiveRootPropOverride, networkRootStakeWeight)))
+    : null;
   const [splitEnabled, setSplitEnabled] = useState(false);
   const [leasedSubnet, setLeasedSubnet] = useState(false);
   const [lockedSlots, setLockedSlots] = useState<EmissionWeightSlot[]>([]);
@@ -1231,13 +1240,16 @@ export default function Home() {
   const activeWeights = splitEnabled ? customWeights : referenceWeights;
   const selectedSubnet: ModeledSubnetPoint = useMemo(() => ({
     ...baseSelectedSubnet,
+    ...(effectiveRootPropOverride !== null && hypotheticalTotalAlpha !== null
+      ? { rootProportion: effectiveRootPropOverride, totalAlpha: hypotheticalTotalAlpha }
+      : {}),
     minerShare: activeWeights.miner,
     ownerShare: activeWeights.owner,
     validatorShare: activeWeights.validator,
     burnShare: activeWeights.burn,
     recycleShare: activeWeights.recycle,
     gammaShare: activeWeights.gamma,
-  }), [activeWeights, baseSelectedSubnet]);
+  }), [activeWeights, baseSelectedSubnet, effectiveRootPropOverride, hypotheticalTotalAlpha]);
   const splitBounds = useMemo(
     () => getEmissionWeightBounds(selectedSubnet.rootProportion, activeWeights, leasedSubnet),
     [activeWeights, leasedSubnet, selectedSubnet.rootProportion],
@@ -1276,6 +1288,8 @@ export default function Home() {
     }
   };
   const resetSplitScenario = useCallback((nextSubnet: ModeledSubnetPoint) => {
+    setRootPropScenarioEnabled(false);
+    setHypotheticalRootPropPct(Number((nextSubnet.rootProportion * 100).toFixed(1)));
     setSplitEnabled(false);
     setLeasedSubnet(false);
     setLockedSlots([]);
@@ -1497,7 +1511,7 @@ export default function Home() {
       ? "EMA scaled"
       : "spot only";
   const applyTargetRootProp = (pct: number) => {
-    setMaturityTargetPct(Math.min(80, Math.max(5, Number(pct.toFixed(1)))));
+    setMaturityTargetPct(Math.min(95, Math.max(5, Number(pct.toFixed(1)))));
     setActiveTab("maturity");
   };
   const targetLpCeilingAtMaturity = maturityProjection
@@ -1984,9 +1998,13 @@ export default function Home() {
           </small>
         </article>
         <article>
-          <span>ROOT PROPORTION</span>
+          <span>{effectiveRootPropOverride !== null ? "HYPOTHETICAL ROOT PROP" : "ROOT PROPORTION"}</span>
           <b>{(selectedSubnet.rootProportion * 100).toFixed(2)}%</b>
-          <small>{(selectedSubnet.totalAlpha / 1_000_000).toFixed(2)}M α issued · {slotMaturity.isMature ? "mature slot" : "maturing slot"}</small>
+          <small>
+            {effectiveRootPropOverride !== null
+              ? `Ref ${(referenceSubnet.rootProportion * 100).toFixed(2)}% · ~${(alphaForRootProportion(effectiveRootPropOverride, networkRootStakeWeight) / 1_000_000).toFixed(2)}M α implied`
+              : `${(selectedSubnet.totalAlpha / 1_000_000).toFixed(2)}M α issued · ${slotMaturity.isMature ? "mature slot" : "maturing slot"}`}
+          </small>
         </article>
       </section>
 
@@ -2427,6 +2445,108 @@ export default function Home() {
                 </article>
               </div>
             )}
+          </div>
+        )}
+      </section>
+      )}
+
+      {activeTab !== "conviction" && (
+      <section className="split-scenario root-prop-scenario" aria-label="Hypothetical root proportion scenario">
+        <div className="split-head">
+          <label className="price-toggle">
+            <input
+              type="checkbox"
+              checked={rootPropScenarioEnabled}
+              aria-controls="root-prop-scenario-controls"
+              onChange={(event) => {
+                const enabled = event.target.checked;
+                setRootPropScenarioEnabled(enabled);
+                if (enabled) {
+                  setHypotheticalRootPropPct(Number((referenceSubnet.rootProportion * 100).toFixed(1)));
+                }
+              }}
+            />
+            Model hypothetical root proportion
+            <em className="ownership-tag is-emergent">Not directly controlled · Time-matured</em>
+          </label>
+          <span className="split-summary">
+            {effectiveRootPropOverride !== null
+              ? `Hypothetical ${(effectiveRootPropOverride * 100).toFixed(1)}% · Live ${(referenceSubnet.rootProportion * 100).toFixed(2)}% · ~${(selectedSubnet.totalAlpha / 1_000_000).toFixed(2)}M α implied · Synced across Surfaces & Root Prop`
+              : `Live ${(referenceSubnet.rootProportion * 100).toFixed(2)}% · Shared across Emissions Surfaces & Root Prop Maturity`}
+          </span>
+        </div>
+        <p>
+          Nobody can set <code>root_proportion</code> directly — not subnet owners, and not even the chain immediately. It is an emergent ratio (<code>x ÷ (x + α_issuance)</code>) that only matures gradually as more alpha enters circulation on this subnet over time (or as network-wide root TAO shifts). Use this hypothetical gauge to preview another maturity stage on both Emissions Surfaces and Root Prop Maturity (for example, dialing 80%–95% to gauge how long it takes to mature back to today&apos;s {(referenceSubnet.rootProportion * 100).toFixed(1)}%).
+        </p>
+
+        {rootPropScenarioEnabled && (
+          <div id="root-prop-scenario-controls" className="split-controls root-prop-controls">
+            <div className="root-prop-gauge-row">
+              <label className="root-prop-gauge-label">
+                <span>Hypothetical root_prop gauge</span>
+                <output>{hypotheticalRootPropPct.toFixed(1)}%</output>
+                <input
+                  type="range"
+                  min={5}
+                  max={100}
+                  step={0.1}
+                  value={hypotheticalRootPropPct}
+                  aria-describedby="root-prop-scenario-status"
+                  onChange={(event) => setHypotheticalRootPropPct(Number(event.target.value))}
+                />
+                <div className="root-prop-gauge-track" aria-hidden="true">
+                  <span style={{ width: `${Math.min(100, Math.max(5, hypotheticalRootPropPct))}%` }} />
+                </div>
+                <span className="root-prop-gauge-min">5% (deeply mature)</span>
+                <span className="root-prop-gauge-max">100% (brand-new slot)</span>
+              </label>
+            </div>
+            <div className="split-toolbar">
+              <div className="split-presets" role="group" aria-label="Hypothetical root proportion presets">
+                <button
+                  type="button"
+                  className="price-reset"
+                  onClick={() => setHypotheticalRootPropPct(Number((referenceSubnet.rootProportion * 100).toFixed(1)))}
+                >
+                  Live ({(referenceSubnet.rootProportion * 100).toFixed(1)}%)
+                </button>
+                {[95, 80, 50, 25, Number((networkMatureRootProp * 100).toFixed(1))].map((preset) => (
+                  <button
+                    type="button"
+                    key={preset}
+                    className="price-reset"
+                    onClick={() => setHypotheticalRootPropPct(preset)}
+                  >
+                    {preset === Number((networkMatureRootProp * 100).toFixed(1)) ? `Mature (${preset}%)` : `${preset}%`}
+                  </button>
+                ))}
+                {effectiveRootPropOverride !== null
+                  && referenceSubnet.rootProportion >= 0.05
+                  && referenceSubnet.rootProportion <= 0.95
+                  && effectiveRootPropOverride > referenceSubnet.rootProportion + 0.005 && (
+                    <button
+                      type="button"
+                      className="price-cta-btn"
+                      onClick={() => applyTargetRootProp(referenceSubnet.rootProportion * 100)}
+                    >
+                      Target present ({(referenceSubnet.rootProportion * 100).toFixed(1)}%) →
+                    </button>
+                  )}
+              </div>
+              <button
+                type="button"
+                className="price-reset"
+                onClick={() => {
+                  setRootPropScenarioEnabled(false);
+                  setHypotheticalRootPropPct(Number((referenceSubnet.rootProportion * 100).toFixed(1)));
+                }}
+              >
+                Reset to live
+              </button>
+            </div>
+            <p className="split-burn-note" id="root-prop-scenario-status" role="status">
+              Implied circulating supply ~{(selectedSubnet.totalAlpha / 1_000_000).toFixed(2)}M α · LP ceiling {compactTao(lpMaturity.maxLpTaoPerDay)}/d · Root validator floor {(splitValidation.rootBaselineShare * 100).toFixed(2)}% · Active on Emissions Surfaces &amp; Root Prop Maturity.
+            </p>
           </div>
         )}
       </section>
@@ -2992,9 +3112,13 @@ export default function Home() {
         >
           <div id="root-prop-maturity" className="maturity-kpi-grid" aria-label="Root proportion maturity summary">
             <article>
-              <span>CURRENT ROOT PROPORTION</span>
+              <span>{effectiveRootPropOverride !== null ? "HYPOTHETICAL START ROOT_PROP" : "CURRENT ROOT PROPORTION"}</span>
               <b>{(maturityProjection.currentRootProportion * 100).toFixed(2)}%</b>
-              <small>{(maturityProjection.currentAlpha / 1_000_000).toFixed(2)}M α issued · root vali {(0.41 * maturityProjection.currentRootProportion * 100).toFixed(2)}%</small>
+              <small>
+                {effectiveRootPropOverride !== null
+                  ? `~${(maturityProjection.currentAlpha / 1_000_000).toFixed(2)}M α implied · live ref ${(referenceSubnet.rootProportion * 100).toFixed(2)}%`
+                  : `${(maturityProjection.currentAlpha / 1_000_000).toFixed(2)}M α issued · root vali ${(0.41 * maturityProjection.currentRootProportion * 100).toFixed(2)}%`}
+              </small>
             </article>
             <article>
               <span>ETA TO {maturityTargetPct.toFixed(1)}% TARGET</span>
@@ -3139,16 +3263,28 @@ export default function Home() {
                   <input
                     type="range"
                     min={5}
-                    max={80}
+                    max={95}
                     step={0.1}
                     value={maturityTargetPct}
                     onChange={(event) => setMaturityTargetPct(Number(event.target.value))}
                   />
                   <span className="range-min">5%</span>
-                  <span className="range-max">80%</span>
+                  <span className="range-max">95%</span>
                 </label>
 
                 <div className="maturity-presets" role="group" aria-label="Target root proportion presets">
+                  {effectiveRootPropOverride !== null
+                    && referenceSubnet.rootProportion >= 0.05
+                    && referenceSubnet.rootProportion <= 0.95
+                    && effectiveRootPropOverride > referenceSubnet.rootProportion + 0.005 && (
+                      <button
+                        type="button"
+                        className={Math.abs(maturityTargetPct - referenceSubnet.rootProportion * 100) < 0.05 ? "is-active" : ""}
+                        onClick={() => setMaturityTargetPct(Number((referenceSubnet.rootProportion * 100).toFixed(1)))}
+                      >
+                        Present ({(referenceSubnet.rootProportion * 100).toFixed(1)}%)
+                      </button>
+                    )}
                   {[50, 25, 15, Number((networkMatureRootProp * 100).toFixed(1)), 10].map((preset) => (
                     <button
                       type="button"
@@ -3809,7 +3945,7 @@ export default function Home() {
             <div className="metric-pair">
               <div><span>PRICE-NEUTRAL TARGET</span><b>{alphaBeforeCap.toFixed(5)} α</b></div>
               <div><span>INJECTION CAP</span><b>{alphaCap.toFixed(5)} α</b></div>
-              <div><span>ROOT PROPORTION</span><b>{(selectedSubnet.rootProportion * 100).toFixed(2)}%</b></div>
+              <div><span>{effectiveRootPropOverride !== null ? "HYPOTHETICAL ROOT PROP" : "ROOT PROPORTION"}</span><b>{(selectedSubnet.rootProportion * 100).toFixed(2)}%</b></div>
               <div><span>{priceEnabled && validTargetPrice ? "TARGET SPOT PRICE" : "SPOT PRICE"}</span><b>{selectedSubnet.spotPrice.toFixed(6)} τ/α</b></div>
             </div>
             <p className="cap-note">{capped ? "Excess TAO is routed to protocol buybacks rather than liquidity injection." : "TAO injection remains price-neutral because the root-proportion cap is not reached."}</p>
