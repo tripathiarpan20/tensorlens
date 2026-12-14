@@ -50,6 +50,8 @@ test("server-renders the Tensor Lens emissions dashboard", async () => {
   assert.match(html, /Rank 48.*midpoint/i);
   assert.match(html, /TOTAL TAO ALLOCATION.*DAY/i);
   assert.match(html, /TOTAL ALPHA EMISSION.*DAY/i);
+  assert.match(html, /Model hypothetical root proportion/i);
+  assert.match(html, /Not directly controlled · Time-matured/i);
   assert.match(html, /Model emission weight split/i);
   assert.match(html, /purely for visualisation/i);
   assert.match(html, /controlled by the chain/i);
