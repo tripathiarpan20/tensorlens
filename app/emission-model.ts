@@ -1278,7 +1278,7 @@ export function projectRootPropMaturity(params: {
   const recycle = clamp(params.recycleShare ?? 0, 0, EMISSION_WEIGHT_LIMITS.maxBurnRecycle);
   const regime: MaturityRegime = params.regime ?? "active";
   const matureRef = clamp(params.matureReferenceRootProportion ?? DEFAULT_MATURE_ROOT_PROPORTION, 0.05, 0.8);
-  const targetRootProportion = clamp(params.targetRootProportion ?? matureRef, 0.05, 0.85);
+  const targetRootProportion = clamp(params.targetRootProportion ?? matureRef, 0.05, 0.95);
 
   const milestoneTargets = [0.75, 0.5, 0.35, 0.25, 0.15, matureRef, 0.1, targetRootProportion]
     .filter((value, index, list) => list.findIndex((other) => Math.abs(other - value) < 0.004) === index)
