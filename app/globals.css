@@ -203,6 +203,11 @@ a { color: inherit; }
 .maturity-presets button { border: 1px solid #484848; background: #141414; color: #b5b2a8; padding: 5px 8px; cursor: pointer; font: 700 .56rem/1 monospace; letter-spacing: .06em; }
 .maturity-presets button.is-active, .maturity-presets button:hover { border-color: var(--acid); color: var(--acid); }
 .maturity-control-group { display: grid; gap: 7px; }
+.maturity-burn-group { padding: 12px; border: 1px solid #353535; background: #121212; gap: 11px; }
+.maturity-control-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; }
+.maturity-inline-reset { border: 1px solid #484848; background: #181818; color: #b5b2a8; padding: 3px 7px; cursor: pointer; font: 700 .54rem/1.1 monospace; letter-spacing: .06em; text-transform: uppercase; }
+.maturity-inline-reset:hover, .maturity-inline-reset:focus-visible { border-color: var(--pink); color: #fff; }
+.maturity-linked-note { margin: 0; font-size: .59rem; line-height: 1.45; }
 .maturity-control-label { font: 700 .58rem/1 monospace; letter-spacing: .12em; color: #8c8981; }
 .maturity-seg-group { display: flex; flex-wrap: wrap; gap: 6px; }
 .maturity-seg-group button { flex: 1 1 auto; border: 1px solid #484848; background: #141414; color: #a7a49b; padding: 7px 8px; cursor: pointer; font: 700 .57rem/1 monospace; letter-spacing: .05em; text-transform: uppercase; }
