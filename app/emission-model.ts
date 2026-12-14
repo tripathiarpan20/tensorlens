@@ -693,6 +693,63 @@ export function deriveAlphaPriceRanks(
   return ranks;
 }
 
+export type TargetAlphaRankMatch = {
+  rank: number;
+  maxRank: number;
+  spotPrice: number;
+  peer: Pick<SubnetPoint, "netuid" | "name" | "spotPrice"> | null;
+};
+
+export function deriveTargetPriceForAlphaRank(
+  subnets: Pick<SubnetPoint, "netuid" | "name" | "spotPrice">[],
+  selectedNetuid: number,
+  targetRank: number,
+): TargetAlphaRankMatch | null {
+  const others = subnets
+    .filter((subnet) => subnet.netuid !== selectedNetuid && Number.isFinite(subnet.spotPrice) && subnet.spotPrice > 0)
+    .sort((a, b) => b.spotPrice - a.spotPrice || a.netuid - b.netuid);
+  if (!others.length) return null;
+
+  const maxRank = others.length + 1;
+  const rank = Math.min(maxRank, Math.max(1, Math.round(Number.isFinite(targetRank) ? targetRank : 1)));
+  const current = subnets.find((subnet) => subnet.netuid === selectedNetuid);
+  if (current && Number.isFinite(current.spotPrice) && current.spotPrice > 0) {
+    const currentRank = deriveAlphaPriceRanks(subnets).get(selectedNetuid);
+    if (currentRank === rank) {
+      return {
+        rank,
+        maxRank,
+        spotPrice: current.spotPrice,
+        peer: current,
+      };
+    }
+  }
+
+  const above = rank > 1 ? others[rank - 2] : null;
+  const below = rank <= others.length ? others[rank - 1] : null;
+
+  let spotPrice: number;
+  if (!above && below) {
+    spotPrice = below.spotPrice * 1.001;
+  } else if (above && !below) {
+    spotPrice = above.spotPrice * 0.999;
+  } else if (above && below) {
+    const gap = above.spotPrice - below.spotPrice;
+    spotPrice = gap > 0
+      ? below.spotPrice + Math.min(below.spotPrice * 0.001, gap * 0.5)
+      : below.spotPrice;
+  } else {
+    return null;
+  }
+
+  return {
+    rank,
+    maxRank,
+    spotPrice,
+    peer: below ?? above,
+  };
+}
+
 export const DEFAULT_ROOT_STAKE_WEIGHT = 1_013_100;
 export const DEFAULT_MATURE_ROOT_PROPORTION = 0.133;
 export const DEFAULT_TAO_WEIGHT = 0.18;
