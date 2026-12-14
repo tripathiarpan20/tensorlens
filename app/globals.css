@@ -220,9 +220,12 @@ a { color: inherit; }
 .legend-swatch.is-acid { background: var(--acid); }
 .legend-swatch.is-acid-dashed { border-top: 2px dashed var(--acid); height: 0; }
 .legend-swatch.is-orange { background: var(--orange); }
+.legend-swatch.is-emerald { background: #16c784; }
 .legend-swatch.is-dashed { border-top: 2px dashed #b4b2aa; height: 0; }
 .maturity-regime-note { margin: 2px 0 0; padding: 9px 10px; border: 1px solid #353535; background: #121212; color: #b9b6ad; font: .6rem/1.48 monospace; }
 .maturity-field-hint { margin: -8px 0 0; color: #848178; font: .57rem/1.45 monospace; }
+.maturity-price-assumption { margin-top: 2px; color: #9c9990; }
+.maturity-price-assumption strong { color: #d5d2ca; }
 .maturity-field-hint code { color: var(--orange); }
 
 .maturity-playbook-card { margin: 0 4vw; padding: 20px; border: 1px solid var(--ink); background: rgba(255,255,255,.55); display: grid; gap: 16px; }

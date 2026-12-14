@@ -104,6 +104,9 @@ test("ships finished metadata, data, and social preview", async () => {
   assert.match(page, /Y · TAO EMISSION/);
   assert.match(page, /linked-note-maturity/);
   assert.match(page, /BURN &amp; TAO EMISSION · SYNCED WITH SURFACES/);
+  assert.match(page, /NET PROFIT </);
+  assert.match(page, /Assumes α price remains the same/);
+  assert.match(page, /assumes α price remains constant at/);
   assert.match(page, /calculateTaoShare/);
   assert.match(page, /\/api\/taostats\/snapshot/);
   assert.match(page, /\/api\/taostats\/conviction/);
