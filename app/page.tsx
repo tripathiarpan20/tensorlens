@@ -994,6 +994,7 @@ function Slider({
   onChange,
   describedBy,
   disabled = false,
+  className = "",
 }: {
   label: string;
   value: number;
@@ -1004,9 +1005,10 @@ function Slider({
   onChange: (value: number) => void;
   describedBy?: string;
   disabled?: boolean;
+  className?: string;
 }) {
   return (
-    <label className={`range-label ${disabled ? "is-disabled" : ""}`}>
+    <label className={`range-label ${className} ${disabled ? "is-disabled" : ""}`.trim()}>
       <span>{label}</span><output>{display}</output>
       <input
         type="range"
@@ -3085,6 +3087,52 @@ export default function Home() {
               <aside className="control-panel maturity-control-panel">
                 <div className="control-title"><span>MATURITY ASSUMPTIONS</span><b>M1</b></div>
 
+                <div className="maturity-control-group maturity-burn-group" aria-label="Linked miner burn and TAO emission scenario">
+                  <div className="maturity-control-head">
+                    <span className="maturity-control-label">BURN &amp; TAO EMISSION · SYNCED WITH SURFACES</span>
+                    {Math.abs(burnPercent - selectedSubnet.minerBurned * 100) > 0.05 && (
+                      <button
+                        type="button"
+                        className="maturity-inline-reset"
+                        onClick={resetScenario}
+                      >
+                        Reset burn ({(selectedSubnet.minerBurned * 100).toFixed(1)}%)
+                      </button>
+                    )}
+                  </div>
+                  <Slider
+                    label="Miner burn"
+                    value={burnPercent}
+                    display={`${burnPercent.toFixed(1)}%`}
+                    min={0}
+                    max={100}
+                    step={0.1}
+                    onChange={setBurnPercent}
+                    describedBy="linked-note-maturity"
+                    className="maturity-compact-slider"
+                  />
+                  <Slider
+                    label="TAO emission"
+                    value={sharePercent}
+                    display={emissionsCurrentlyOff ? "0.000% (off)" : `${sharePercent.toFixed(3)}%`}
+                    min={0}
+                    max={maxSharePercent}
+                    step={Math.max(0.001, maxSharePercent / 500)}
+                    onChange={setSharePercent}
+                    describedBy="linked-note-maturity"
+                    disabled={emissionsCurrentlyOff}
+                    className="maturity-compact-slider"
+                  />
+                  <p className="linked-note maturity-linked-note" id="linked-note-maturity">
+                    <i />
+                    {emissionsCurrentlyOff
+                      ? "TAO emissions are currently disabled on this subnet (0% share). Toggle Preview if emissions were enabled above to explore live routing."
+                      : maturityRegime === "alpha-out-only"
+                        ? "Synced with Emissions Surfaces. Switch Issuance Regime to Live routing below to apply this TAO share to M1's trajectory."
+                        : `Bidirectionally linked & synced with Emissions Surfaces (${compactTao(totalTaoPerDay)}/d TAO · ${compactTao(minerLiquidationTaoPerDay)}/d miner sell).`}
+                  </p>
+                </div>
+
                 <label className="range-label">
                   <span>Target root_prop</span>
                   <output>{maturityTargetPct.toFixed(1)}%</output>
@@ -3143,7 +3191,7 @@ export default function Home() {
                   </div>
                   <p className="maturity-regime-note" role="status">
                     {maturityRegime === "active"
-                      ? `Live routing (α_out + live α_in): uses SN${selectedSubnet.netuid}'s ${priceEnabled && validTargetPrice ? `scenario ${sharePercent.toFixed(2)}% TAO share at ${selectedSubnet.spotPrice.toFixed(4)} τ/α (${emaModeLabel})` : `current ${sharePercent.toFixed(2)}% TAO share & spot price`} (${alphaBeforeCap.toFixed(3)} α/blk target vs ${alphaCap.toFixed(3)} α/blk cap${capped ? " — cap binding, already at max speed" : " — below cap"}).`
+                      ? `Live routing (α_out + live α_in): uses SN${selectedSubnet.netuid}'s ${priceEnabled && validTargetPrice ? `scenario ${sharePercent.toFixed(2)}% TAO share (${burnPercent.toFixed(1)}% burn) at ${selectedSubnet.spotPrice.toFixed(4)} τ/α (${emaModeLabel})` : `current ${sharePercent.toFixed(2)}% TAO share (${burnPercent.toFixed(1)}% burn) & spot price`} (${alphaBeforeCap.toFixed(3)} α/blk target vs ${alphaCap.toFixed(3)} α/blk cap${capped ? " — cap binding, already at max speed" : " — below cap"}).`
                       : maturityRegime === "max-cap"
                         ? "Max cap (protocol speed limit): assumes TAO inflow saturates the LP cap every block (α_in = root_prop × α_rate, up to ~2 α/blk early). No owner action can mature root_prop faster than this."
                         : "α_out only (0% TAO emission): zero pool injection (α_in = 0). Corresponds to an owner setting MinerBurned → 100% (driving TAO emissions to 0%), sitting far below the θ gate, or having emissions disabled — only α_out (1 α/blk × (1 − recycle)) grows alpha_issuance."}

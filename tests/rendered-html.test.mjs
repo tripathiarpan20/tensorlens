@@ -96,6 +96,8 @@ test("ships finished metadata, data, and social preview", async () => {
   assert.match(page, /IsometricSurface/);
   assert.match(page, /X · MINER BURN/);
   assert.match(page, /Y · TAO EMISSION/);
+  assert.match(page, /linked-note-maturity/);
+  assert.match(page, /BURN &amp; TAO EMISSION · SYNCED WITH SURFACES/);
   assert.match(page, /calculateTaoShare/);
   assert.match(page, /\/api\/taostats\/snapshot/);
   assert.match(page, /\/api\/taostats\/conviction/);
