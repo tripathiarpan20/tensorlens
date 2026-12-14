@@ -38,6 +38,7 @@ import {
   deriveMatureRootProportion,
   deriveNetworkRootStakeWeight,
   deriveRankGateBar,
+  deriveTargetPriceForAlphaRank,
   estimateLpCeilingAndMaturity,
   estimateSubnetMaturityPeriod,
   getEmissionWeightBounds,
@@ -1196,10 +1197,33 @@ export default function Home() {
   const [burnPercent, setBurnPercent] = useState(referenceSubnet.minerBurned * 100);
   const [priceEnabled, setPriceEnabled] = useState(false);
   const [targetPriceInput, setTargetPriceInput] = useState("");
+  const [targetRankDraft, setTargetRankDraft] = useState<string | null>(null);
   const [emaMode, setEmaMode] = useState<AlphaPriceEmaMode>("scale");
   const targetPrice = Number(targetPriceInput);
   const validTargetPrice = targetPriceInput.trim() !== "" && Number.isFinite(targetPrice) && targetPrice >= 1e-9;
   const targetPriceArg = priceEnabled && validTargetPrice ? targetPrice : null;
+  const referenceAlphaRank = alphaPriceRanks.get(referenceSubnet.netuid);
+  const maxAlphaRank = useMemo(
+    () => Math.max(
+      1,
+      allSubnets.filter(
+        (subnet) => subnet.netuid !== referenceSubnet.netuid && Number.isFinite(subnet.spotPrice) && subnet.spotPrice > 0,
+      ).length + 1,
+    ),
+    [allSubnets, referenceSubnet.netuid],
+  );
+  const scenarioAlphaPriceRanks = useMemo(
+    () => targetPriceArg !== null
+      ? deriveAlphaPriceRanks(applyAlphaPriceScenario(allSubnets, referenceSubnet.netuid, targetPriceArg, "fixed"))
+      : alphaPriceRanks,
+    [allSubnets, alphaPriceRanks, referenceSubnet.netuid, targetPriceArg],
+  );
+  const modeledAlphaRank = scenarioAlphaPriceRanks.get(referenceSubnet.netuid);
+  const modeledRankPeer = useMemo(() => {
+    if (!priceEnabled || !validTargetPrice || modeledAlphaRank === undefined) return null;
+    const match = deriveTargetPriceForAlphaRank(allSubnets, referenceSubnet.netuid, modeledAlphaRank);
+    return match?.peer && match.peer.netuid !== referenceSubnet.netuid ? match.peer : null;
+  }, [allSubnets, modeledAlphaRank, priceEnabled, referenceSubnet.netuid, validTargetPrice]);
   const priceAdjustedModelSubnets = useMemo(
     () => applyAlphaPriceScenario(modelSubnets, referenceSubnet.netuid, targetPriceArg, emaMode),
     [modelSubnets, referenceSubnet.netuid, targetPriceArg, emaMode],
@@ -1261,10 +1285,12 @@ export default function Home() {
   const resetPriceScenario = () => {
     setPriceEnabled(false);
     setTargetPriceInput("");
+    setTargetRankDraft(null);
     setEmaMode("scale");
   };
   const togglePriceScenario = (enabled: boolean) => {
     setPriceEnabled(enabled);
+    setTargetRankDraft(null);
     if (enabled) {
       if (!validTargetPrice) {
         const seedPrice = referenceSubnet.spotPrice > 0 ? referenceSubnet.spotPrice : 0.01;
@@ -1280,6 +1306,19 @@ export default function Home() {
   const applyTargetPricePreset = (price: number) => {
     const formatted = String(Number(price.toPrecision(4)));
     setTargetPriceInput(formatted);
+    setTargetRankDraft(null);
+    if (!priceEnabled) {
+      setPriceEnabled(true);
+      const hasLaggingOrZeroEma = referenceSubnet.emaPrice <= 0
+        || (referenceSubnet.spotPrice > 0 && referenceSubnet.emaPrice / referenceSubnet.spotPrice < 0.5);
+      if (hasLaggingOrZeroEma) setEmaMode("converge");
+    }
+  };
+  const applyTargetAlphaRank = (rank: number, preserveDraft = false) => {
+    const match = deriveTargetPriceForAlphaRank(allSubnets, referenceSubnet.netuid, rank);
+    if (!match) return;
+    setTargetPriceInput(String(Number(match.spotPrice.toPrecision(6))));
+    if (!preserveDraft) setTargetRankDraft(null);
     if (!priceEnabled) {
       setPriceEnabled(true);
       const hasLaggingOrZeroEma = referenceSubnet.emaPrice <= 0
@@ -1993,7 +2032,11 @@ export default function Home() {
           <b>SN{selectedSubnet.netuid}</b>
           <small>
             {selectedSubnet.name}
-            {alphaPriceRanks.get(selectedSubnet.netuid) !== undefined ? ` · #${alphaPriceRanks.get(selectedSubnet.netuid)} by α price` : ""}
+            {modeledAlphaRank !== undefined
+              ? priceEnabled && validTargetPrice && referenceAlphaRank !== undefined && modeledAlphaRank !== referenceAlphaRank
+                ? ` · #${modeledAlphaRank} by α price (ref #${referenceAlphaRank})`
+                : ` · #${modeledAlphaRank} by α price`
+              : ""}
             {isSelectedDisabled ? ` · ${slotMaturity.statusLabel}` : ""}
           </small>
         </article>
@@ -2243,12 +2286,12 @@ export default function Home() {
           </label>
           <span className="price-scope-badge">
             {priceEnabled && validTargetPrice
-              ? `Active: ${selectedSubnet.spotPrice.toFixed(4)} τ/α · ${emaModeLabel} · Synced across Surfaces & Root Prop`
+              ? `Active: ${selectedSubnet.spotPrice.toFixed(4)} τ/α${modeledAlphaRank !== undefined ? ` (#${modeledAlphaRank})` : ""} · ${emaModeLabel} · Synced across Surfaces & Root Prop`
               : "Shared across Emissions Surfaces & Root Prop Maturity"}
           </span>
         </div>
         <p>
-          Model a target alpha price (e.g. a price a revenue-backed subnet intends to defend via buybacks or organic demand) to see how TAO emissions, θ-gate pass-through, and buyback crossover shift — then pick your target <code>root_prop</code> or compare both surfaces.
+          Model a target alpha price or target α price rank (e.g. a price a revenue-backed subnet intends to defend via buybacks or organic demand) to see how TAO emissions, θ-gate pass-through, and buyback crossover shift — then pick your target <code>root_prop</code> or compare both surfaces.
         </p>
         {priceEnabled && (
           <div id="price-scenario-controls" className="price-scenario-controls">
@@ -2261,18 +2304,64 @@ export default function Home() {
                   min="0.000000001"
                   step="any"
                   value={targetPriceInput}
-                  onChange={(event) => setTargetPriceInput(event.target.value)}
+                  onChange={(event) => {
+                    setTargetPriceInput(event.target.value);
+                    setTargetRankDraft(null);
+                  }}
                   aria-invalid={!validTargetPrice}
+                  aria-describedby="price-scenario-status price-assumption"
+                />
+              </label>
+              <label className="price-field is-rank-field" htmlFor="target-alpha-rank">
+                Target α rank (1–{maxAlphaRank})
+                <input
+                  id="target-alpha-rank"
+                  type="number"
+                  min={1}
+                  max={maxAlphaRank}
+                  step={1}
+                  value={targetRankDraft ?? (modeledAlphaRank !== undefined ? String(modeledAlphaRank) : "")}
+                  onFocus={() => setTargetRankDraft(modeledAlphaRank !== undefined ? String(modeledAlphaRank) : "")}
+                  onChange={(event) => {
+                    const raw = event.target.value;
+                    setTargetRankDraft(raw);
+                    const parsed = Number(raw);
+                    if (raw.trim() !== "" && Number.isInteger(parsed) && parsed >= 1 && parsed <= maxAlphaRank) {
+                      applyTargetAlphaRank(parsed, true);
+                    }
+                  }}
+                  onBlur={() => {
+                    if (targetRankDraft !== null) {
+                      const parsed = Number(targetRankDraft);
+                      setTargetRankDraft(null);
+                      if (targetRankDraft.trim() !== "" && Number.isFinite(parsed) && parsed >= 1) {
+                        applyTargetAlphaRank(parsed);
+                      }
+                    }
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      const parsed = Number(targetRankDraft);
+                      setTargetRankDraft(null);
+                      if (targetRankDraft !== null && targetRankDraft.trim() !== "" && Number.isFinite(parsed) && parsed >= 1) {
+                        applyTargetAlphaRank(parsed);
+                      }
+                      event.currentTarget.blur();
+                    } else if (event.key === "Escape") {
+                      setTargetRankDraft(null);
+                      event.currentTarget.blur();
+                    }
+                  }}
                   aria-describedby="price-scenario-status price-assumption"
                 />
               </label>
               <div className="price-reference" id="price-scenario-status" role="status">
                 <span>
-                  Ref spot {referenceSubnet.spotPrice.toFixed(6)} τ · Ref EMA {referenceSubnet.emaPrice.toFixed(6)} τ
+                  Ref spot {referenceSubnet.spotPrice.toFixed(6)} τ{referenceAlphaRank !== undefined ? ` (#${referenceAlphaRank})` : ""} · Ref EMA {referenceSubnet.emaPrice.toFixed(6)} τ
                 </span>
                 <b>
                   {validTargetPrice
-                    ? `Target $${(targetPrice * taoUsdRate).toFixed(4)} / α${referenceSubnet.spotPrice > 0 ? ` (${(targetPrice / referenceSubnet.spotPrice).toFixed(2)}× spot)` : ""}`
+                    ? `Target $${(targetPrice * taoUsdRate).toFixed(4)} / α${referenceSubnet.spotPrice > 0 ? ` (${(targetPrice / referenceSubnet.spotPrice).toFixed(2)}× spot)` : ""}${modeledAlphaRank !== undefined ? ` · #${modeledAlphaRank} of ${maxAlphaRank}` : ""}${modeledRankPeer ? ` (vs SN${modeledRankPeer.netuid} ${modeledRankPeer.name})` : ""}`
                     : "Enter a price of at least 0.000000001 τ / α. Reference price is in use."}
                 </b>
               </div>
@@ -2316,6 +2405,29 @@ export default function Home() {
                   onClick={() => applyTargetPricePreset(preset)}
                 >
                   {preset} τ
+                </button>
+              ))}
+            </div>
+
+            <div className="price-presets-row" role="group" aria-label="Target alpha price rank presets">
+              <span className="price-row-label">TARGET α RANK</span>
+              {referenceAlphaRank !== undefined && ![1, 5, 10, 25, 48].includes(referenceAlphaRank) && (
+                <button
+                  type="button"
+                  className={`price-preset-btn ${validTargetPrice && modeledAlphaRank === referenceAlphaRank ? "is-active" : ""}`}
+                  onClick={() => applyTargetAlphaRank(referenceAlphaRank)}
+                >
+                  Ref (#{referenceAlphaRank})
+                </button>
+              )}
+              {[1, 5, 10, 25, 48].filter((rank) => rank <= maxAlphaRank).map((rank) => (
+                <button
+                  type="button"
+                  key={rank}
+                  className={`price-preset-btn ${validTargetPrice && modeledAlphaRank === rank ? "is-active" : ""}`}
+                  onClick={() => applyTargetAlphaRank(rank)}
+                >
+                  #{rank}{rank === 48 ? " (θ rank)" : ""}
                 </button>
               ))}
             </div>

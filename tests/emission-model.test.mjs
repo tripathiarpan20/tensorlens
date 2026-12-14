@@ -23,6 +23,7 @@ import {
   deriveMatureRootProportion,
   deriveNetworkRootStakeWeight,
   deriveRankGateBar,
+  deriveTargetPriceForAlphaRank,
   estimateDaysToTargetAlpha,
   estimateLpCeilingAndMaturity,
   estimateSubnetMaturityPeriod,
@@ -614,6 +615,24 @@ test("alpha price rank orders subnets by descending spot price with deterministi
   const finneyRanks = deriveAlphaPriceRanks(SUBNETS);
   assert.equal(finneyRanks.size, SUBNETS.length);
   assert.equal(finneyRanks.get(51), 1);
+
+  // Target alpha price rank solver places a subnet cleanly at any requested rank (1..N) and preserves current rank.
+  const sn3CurrentRank = finneyRanks.get(3);
+  assert.ok(sn3CurrentRank && sn3CurrentRank > 10);
+  for (const targetRank of [1, 5, 10, 25, 48, sn3CurrentRank, SUBNETS.length]) {
+    const match = deriveTargetPriceForAlphaRank(SUBNETS, 3, targetRank);
+    assert.ok(match, `expected rank match for rank ${targetRank}`);
+    assert.equal(match.rank, targetRank);
+    assert.equal(match.maxRank, SUBNETS.length);
+    const updated = applyAlphaPriceScenario(SUBNETS, 3, Number(match.spotPrice.toPrecision(6)), "fixed");
+    const newRank = deriveAlphaPriceRanks(updated).get(3);
+    assert.equal(newRank, targetRank, `expected SN3 to land at rank #${targetRank}, got #${newRank}`);
+  }
+
+  // Requesting the subnet's current rank preserves its exact live spot price.
+  const sn51 = SUBNETS.find((subnet) => subnet.netuid === 51);
+  const sn51StayFirst = deriveTargetPriceForAlphaRank(SUBNETS, 51, 1);
+  assert.equal(sn51StayFirst?.spotPrice, sn51.spotPrice);
 });
 
 test("EMA convergence mode sets steady-state EMA (capped at 1.0), lifts young-subnet TAO share, and updates maturity crossover", () => {
