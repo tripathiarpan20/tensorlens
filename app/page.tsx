@@ -1225,7 +1225,12 @@ export default function Home() {
   const isSelectedDisabled = isSubnetEmissionsDisabled(referenceSubnet);
   const emissionsCurrentlyOff = isSelectedDisabled && !simulateEnabled;
   const [burnPercent, setBurnPercent] = useState(referenceSubnet.minerBurned * 100);
+  const [taoShareScenarioEnabled, setTaoShareScenarioEnabled] = useState(false);
   const [taoShareOverride, setTaoShareOverride] = useState<number | null>(null);
+  const clearTaoShareScenario = useCallback(() => {
+    setTaoShareScenarioEnabled(false);
+    setTaoShareOverride(null);
+  }, []);
   const [priceEnabled, setPriceEnabled] = useState(false);
   const [targetPriceInput, setTargetPriceInput] = useState("");
   const [targetRankDraft, setTargetRankDraft] = useState<string | null>(null);
@@ -1313,17 +1318,17 @@ export default function Home() {
     () => validateEmissionWeights(activeWeights, selectedSubnet.rootProportion, leasedSubnet),
     [activeWeights, leasedSubnet, selectedSubnet.rootProportion],
   );
-  const resetPriceScenario = () => {
+  const resetPriceScenario = useCallback(() => {
     setPriceEnabled(false);
     setTargetPriceInput("");
     setTargetRankDraft(null);
     setEmaMode("scale");
-    setTaoShareOverride(null);
-  };
+    clearTaoShareScenario();
+  }, [clearTaoShareScenario]);
   const togglePriceScenario = (enabled: boolean) => {
     setPriceEnabled(enabled);
     setTargetRankDraft(null);
-    setTaoShareOverride(null);
+    clearTaoShareScenario();
     if (enabled) {
       if (!validTargetPrice) {
         const seedPrice = referenceSubnet.spotPrice > 0 ? referenceSubnet.spotPrice : 0.01;
@@ -1340,7 +1345,7 @@ export default function Home() {
     const formatted = String(Number(price.toPrecision(4)));
     setTargetPriceInput(formatted);
     setTargetRankDraft(null);
-    setTaoShareOverride(null);
+    clearTaoShareScenario();
     if (!priceEnabled) {
       setPriceEnabled(true);
       const hasLaggingOrZeroEma = referenceSubnet.emaPrice <= 0
@@ -1353,7 +1358,7 @@ export default function Home() {
     if (!match) return;
     setTargetPriceInput(String(Number(match.spotPrice.toPrecision(6))));
     if (!preserveDraft) setTargetRankDraft(null);
-    setTaoShareOverride(null);
+    clearTaoShareScenario();
     if (!priceEnabled) {
       setPriceEnabled(true);
       const hasLaggingOrZeroEma = referenceSubnet.emaPrice <= 0
@@ -1430,10 +1435,11 @@ export default function Home() {
   const derivedTaoShare = calculateTaoShare(scenarioSubnets, gateBar, gateExponent, selectedSubnet.netuid);
   const taoShare = emissionsCurrentlyOff
     ? 0
-    : taoShareOverride !== null
+    : taoShareScenarioEnabled && taoShareOverride !== null
       ? Math.min(1, Math.max(0, taoShareOverride))
       : derivedTaoShare;
   const hasTaoShareOverride = !emissionsCurrentlyOff
+    && taoShareScenarioEnabled
     && taoShareOverride !== null
     && Math.abs(taoShare - derivedTaoShare) > 1e-6;
   const impliedOverrideEma = useMemo(
@@ -1805,7 +1811,12 @@ export default function Home() {
 
   const resetScenario = () => {
     setBurnPercent(selectedSubnet.minerBurned * 100);
-    setTaoShareOverride(null);
+    clearTaoShareScenario();
+  };
+  const toggleTaoShareScenario = (enabled: boolean) => {
+    if (emissionsCurrentlyOff) return;
+    setTaoShareScenarioEnabled(enabled);
+    setTaoShareOverride(enabled ? derivedTaoShare : null);
   };
   const selectSubnet = (nextNetuid: number) => {
     const nextSubnet = allSubnets.find((subnet) => subnet.netuid === nextNetuid);
@@ -1813,7 +1824,7 @@ export default function Home() {
     resetPriceScenario();
     resetSplitScenario(nextSubnet);
     setSimulateEnabled(false);
-    setTaoShareOverride(null);
+    clearTaoShareScenario();
     setMaturityRecycleOverride(null);
     setMaturityScrubIndex(null);
     setExpandedHotkeys({});
@@ -1835,9 +1846,8 @@ export default function Home() {
     }
   };
   const setSharePercent = (value: number) => {
-    if (emissionsCurrentlyOff) return;
-    const nextShare = Math.min(1, Math.max(0, value / 100));
-    setTaoShareOverride(Math.abs(nextShare - derivedTaoShare) < 1e-6 ? null : nextShare);
+    if (emissionsCurrentlyOff || !taoShareScenarioEnabled) return;
+    setTaoShareOverride(Math.min(1, Math.max(0, value / 100)));
   };
   const loadLiveSnapshot = useCallback(async (options?: { bypassCooldown?: boolean }) => {
     const trimmedKey = apiKey.trim();
@@ -1882,7 +1892,7 @@ export default function Home() {
       }
       resetPriceScenario();
       setSimulateEnabled(false);
-      setTaoShareOverride(null);
+      clearTaoShareScenario();
       setMaturityRecycleOverride(null);
       setMaturityScrubIndex(null);
       setConvictionCache({});
@@ -1908,7 +1918,7 @@ export default function Home() {
           : "Key rejected, data incomplete, or TaoStats unreachable.",
       );
     }
-  }, [apiKey, recordApiCalls, resetSplitScenario, scheduleConvictionFetch, selectedNetuid]);
+  }, [apiKey, clearTaoShareScenario, recordApiCalls, resetPriceScenario, resetSplitScenario, scheduleConvictionFetch, selectedNetuid]);
 
   // 500ms ticker active only while a TaoStats rate-limit cooldown is counting down.
   useEffect(() => {
@@ -2297,7 +2307,7 @@ export default function Home() {
                   checked={simulateEnabled}
                   onChange={(event) => {
                     setSimulateEnabled(event.target.checked);
-                    setTaoShareOverride(null);
+                    clearTaoShareScenario();
                   }}
                 />
                 Preview economics if emissions were enabled on SN{selectedSubnet.netuid}
@@ -2359,7 +2369,7 @@ export default function Home() {
                   value={targetPriceInput}
                   onChange={(event) => {
                     setTargetPriceInput(event.target.value);
-                    setTaoShareOverride(null);
+                    clearTaoShareScenario();
                     setTargetRankDraft(null);
                   }}
                   aria-invalid={!validTargetPrice}
@@ -2495,7 +2505,7 @@ export default function Home() {
                   aria-pressed={emaMode === "converge"}
                   onClick={() => {
                     setEmaMode("converge");
-                    setTaoShareOverride(null);
+                    clearTaoShareScenario();
                   }}
                 >
                   EMA converged (= target, max 1.0 τ)
@@ -2506,7 +2516,7 @@ export default function Home() {
                   aria-pressed={emaMode === "scale"}
                   onClick={() => {
                     setEmaMode("scale");
-                    setTaoShareOverride(null);
+                    clearTaoShareScenario();
                   }}
                 >
                   Scale EMA proportionally
@@ -2517,7 +2527,7 @@ export default function Home() {
                   aria-pressed={emaMode === "fixed"}
                   onClick={() => {
                     setEmaMode("fixed");
-                    setTaoShareOverride(null);
+                    clearTaoShareScenario();
                   }}
                 >
                   Spot only (EMA fixed)
@@ -2581,7 +2591,7 @@ export default function Home() {
                         className="price-cta-btn is-primary"
                         onClick={() => {
                           setSimulateEnabled(true);
-                          setTaoShareOverride(null);
+                          clearTaoShareScenario();
                         }}
                       >
                         Enable emissions preview
@@ -3392,7 +3402,7 @@ export default function Home() {
                 <div className="maturity-control-group maturity-burn-group" aria-label="Independent miner burn and TAO emission scenario">
                   <div className="maturity-control-head">
                     <span className="maturity-control-label">BURN &amp; TAO EMISSION · SYNCED WITH SURFACES</span>
-                    {(Math.abs(burnPercent - selectedSubnet.minerBurned * 100) > 0.05 || hasTaoShareOverride) && (
+                    {(Math.abs(burnPercent - selectedSubnet.minerBurned * 100) > 0.05 || taoShareScenarioEnabled) && (
                       <button
                         type="button"
                         className="maturity-inline-reset"
@@ -3403,7 +3413,7 @@ export default function Home() {
                     )}
                   </div>
                   <Slider
-                    label="Miner burn"
+                    label="Miner burn (UID 0)"
                     value={burnPercent}
                     display={`${burnPercent.toFixed(1)}%`}
                     min={0}
@@ -3413,8 +3423,17 @@ export default function Home() {
                     describedBy="linked-note-maturity"
                     className="maturity-compact-slider"
                   />
+                  <label className={`tao-override-toggle ${emissionsCurrentlyOff ? "is-disabled" : ""}`}>
+                    <input
+                      type="checkbox"
+                      checked={taoShareScenarioEnabled && !emissionsCurrentlyOff}
+                      disabled={emissionsCurrentlyOff}
+                      onChange={(event) => toggleTaoShareScenario(event.target.checked)}
+                    />
+                    Model hypothetical TAO emission jump
+                  </label>
                   <Slider
-                    label={hasTaoShareOverride ? "TAO emission (override)" : "TAO emission (EMA-driven)"}
+                    label={taoShareScenarioEnabled ? "TAO emission (hypothetical)" : "TAO emission (EMA-driven)"}
                     value={sharePercent}
                     display={emissionsCurrentlyOff ? "0.000% (off)" : `${sharePercent.toFixed(3)}%`}
                     min={0}
@@ -3422,7 +3441,7 @@ export default function Home() {
                     step={Math.max(0.001, maxSharePercent / 500)}
                     onChange={setSharePercent}
                     describedBy="linked-note-maturity"
-                    disabled={emissionsCurrentlyOff}
+                    disabled={emissionsCurrentlyOff || !taoShareScenarioEnabled}
                     className="maturity-compact-slider"
                   />
                   <p className="linked-note maturity-linked-note" id="linked-note-maturity">
@@ -3431,9 +3450,11 @@ export default function Home() {
                       ? "TAO emissions are currently disabled on this subnet (0% share). Toggle Preview if emissions were enabled above to explore live routing."
                       : maturityRegime === "alpha-out-only"
                         ? "Synced with Emissions Surfaces. Switch Issuance Regime to Live routing below to apply this TAO share to M1's trajectory."
-                        : hasTaoShareOverride
-                          ? `Decoupled (v505): hypothetical ${sharePercent.toFixed(3)}% TAO share vs ${derivedSharePercent.toFixed(3)}% EMA-derived${impliedOverrideEma ? ` (implies ~${impliedOverrideEma.emaPrice.toFixed(4)} τ EMA${impliedOverrideEma.cappedByProtocol ? ", above 1.0 τ cap" : ""})` : ""}. Miner burn affects miner sell only (${compactTao(totalTaoPerDay)}/d TAO · ${compactTao(minerLiquidationTaoPerDay)}/d miner sell).`
-                          : `Decoupled (v505; pre-v505 linked burn → TAO): miner burn cuts miner sell only; drag TAO emission to test a hypothetical EMA-driven share (${compactTao(totalTaoPerDay)}/d TAO · ${compactTao(minerLiquidationTaoPerDay)}/d miner sell).`}
+                        : taoShareScenarioEnabled
+                          ? hasTaoShareOverride
+                            ? `Hypothetical TAO jump active: ${sharePercent.toFixed(3)}% vs ${derivedSharePercent.toFixed(3)}% EMA-derived${impliedOverrideEma ? ` (implies ~${impliedOverrideEma.emaPrice.toFixed(4)} τ EMA${impliedOverrideEma.cappedByProtocol ? ", above 1.0 τ cap" : ""})` : ""}. Miner burn affects miner sell only (${compactTao(totalTaoPerDay)}/d TAO · ${compactTao(minerLiquidationTaoPerDay)}/d miner sell).`
+                            : `Hypothetical TAO emission unlocked — slide to test a TAO share jump above or below ${derivedSharePercent.toFixed(3)}% EMA-derived.`
+                          : `Decoupled (v505; pre-v505 linked burn → TAO): miner burn cuts miner sell only; TAO emission stays locked to EMA + θ unless hypothetical jump is enabled (${compactTao(totalTaoPerDay)}/d TAO · ${compactTao(minerLiquidationTaoPerDay)}/d miner sell).`}
                   </p>
                 </div>
 
@@ -3778,7 +3799,7 @@ export default function Home() {
           <select value={effectiveGateRank} aria-describedby="gate-description"
             onChange={(event) => {
               setGateRank(Number(event.target.value));
-              setTaoShareOverride(null);
+              clearTaoShareScenario();
             }}>
             <option value={0}>Gate off</option>
             {Array.from({ length: availableGateRanks }, (_, index) => index + 1).map((rank) => (
@@ -4025,8 +4046,17 @@ export default function Home() {
               onChange={setBurnPercent}
               describedBy="linked-note-pressure"
             />
+            <label className={`tao-override-toggle ${emissionsCurrentlyOff ? "is-disabled" : ""}`}>
+              <input
+                type="checkbox"
+                checked={taoShareScenarioEnabled && !emissionsCurrentlyOff}
+                disabled={emissionsCurrentlyOff}
+                onChange={(event) => toggleTaoShareScenario(event.target.checked)}
+              />
+              Model hypothetical TAO emission jump
+            </label>
             <Slider
-              label={hasTaoShareOverride ? "TAO emission (override)" : "TAO emission (EMA-driven)"}
+              label={taoShareScenarioEnabled ? "TAO emission (hypothetical)" : "TAO emission (EMA-driven)"}
               value={sharePercent}
               display={emissionsCurrentlyOff ? "0.000% (off)" : `${sharePercent.toFixed(3)}%`}
               min={0}
@@ -4034,13 +4064,15 @@ export default function Home() {
               step={Math.max(0.001, maxSharePercent / 500)}
               onChange={setSharePercent}
               describedBy="linked-note-pressure"
-              disabled={emissionsCurrentlyOff}
+              disabled={emissionsCurrentlyOff || !taoShareScenarioEnabled}
             />
             <p className="linked-note" id="linked-note-pressure"><i /> {emissionsCurrentlyOff
               ? "TAO emissions are currently disabled on this subnet (0% share). Toggle Preview if emissions were enabled above to explore live routing."
-              : hasTaoShareOverride
-                ? `Decoupled (v505): hypothetical ${sharePercent.toFixed(3)}% TAO share override vs ${derivedSharePercent.toFixed(3)}% EMA-derived${impliedOverrideEma ? ` (implies ~${impliedOverrideEma.emaPrice.toFixed(4)} τ EMA${impliedOverrideEma.cappedByProtocol ? ", above 1.0 τ EMA cap" : ""})` : ""}. Miner burn cuts miner liquidation only (pre-v505 it cut TAO share).`
-                : `Decoupled (v505): miner burn cuts miner liquidation only — unlike pre-v505, burning on UID 0 no longer cuts TAO share. Drag TAO emission to model a hypothetical EMA-driven share (currently ${derivedSharePercent.toFixed(3)}% from EMA + θ gate).`}</p>
+              : taoShareScenarioEnabled
+                ? hasTaoShareOverride
+                  ? `Hypothetical TAO jump active: ${sharePercent.toFixed(3)}% vs ${derivedSharePercent.toFixed(3)}% EMA-derived${impliedOverrideEma ? ` (implies ~${impliedOverrideEma.emaPrice.toFixed(4)} τ EMA${impliedOverrideEma.cappedByProtocol ? ", above 1.0 τ EMA cap" : ""})` : ""}. Miner burn cuts miner liquidation only (pre-v505 it cut TAO share).`
+                  : `Hypothetical TAO emission unlocked — slide to test a TAO emission jump above or below the current ${derivedSharePercent.toFixed(3)}% EMA-derived share.`
+                : `Decoupled (v505): miner burn cuts miner liquidation only — unlike pre-v505, burning on UID 0 no longer cuts TAO share. TAO emission stays locked to ${derivedSharePercent.toFixed(3)}% (EMA + θ); check above to model a hypothetical TAO jump.`}</p>
             <div className="alpha-result chain-buy-result">
               <span>NET CHAIN-BUY PRESSURE / DAY</span>
               <div className={`chain-buy-result-values ${netBuyTaoPerDay >= 0 ? "positive" : "negative"}`}>

@@ -53,6 +53,8 @@ test("server-renders the Tensor Lens emissions dashboard", async () => {
   assert.match(html, /v505 EMA-fixed TAO path/i);
   assert.match(html, /pre-v505 burn-cut path/i);
   assert.match(html, /Decoupled \(v505\)/i);
+  assert.match(html, /Model hypothetical TAO emission jump/i);
+  assert.match(html, /range-label\s+is-disabled[^>]*><span>TAO emission \(EMA-driven\)<\/span>/);
   assert.match(html, /TOTAL TAO ALLOCATION.*DAY/i);
   assert.match(html, /TOTAL ALPHA EMISSION.*DAY/i);
   assert.match(html, /Model hypothetical root proportion/i);

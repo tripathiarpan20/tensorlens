@@ -424,8 +424,14 @@ a { color: inherit; }
 .disabled-slot-sim-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; }
 .disabled-slot-maturity-cta { border: 1px solid var(--acid); background: rgba(217,255,67,.1); color: var(--acid); padding: 8px 12px; cursor: pointer; font: 700 .62rem/1 monospace; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
 .disabled-slot-maturity-cta:hover, .disabled-slot-maturity-cta:focus-visible { background: var(--acid); color: var(--ink); }
-.range-label.is-disabled { opacity: .55; }
-.range-label.is-disabled input[type="range"] { cursor: not-allowed; }
+.range-label.is-disabled { opacity: .48; color: #8c8981; }
+.range-label.is-disabled output { color: #8c8981; }
+.range-label.is-disabled input[type="range"] { cursor: not-allowed; filter: grayscale(1); }
+.tao-override-toggle { display: flex; align-items: center; gap: 8px; margin: -12px 0 12px; font: 700 .66rem/1.35 monospace; letter-spacing: .04em; color: #d5d2ca; cursor: pointer; }
+.tao-override-toggle input { width: 15px; height: 15px; accent-color: var(--acid); flex-shrink: 0; cursor: pointer; }
+.tao-override-toggle.is-disabled { opacity: .45; cursor: not-allowed; }
+.tao-override-toggle.is-disabled input { cursor: not-allowed; }
+.maturity-burn-group .tao-override-toggle { margin: 2px 0 -2px; font-size: .62rem; }
 
 .model-shell { margin: 0 4vw 70px; border: 1px solid var(--ink); background: #111; color: #fff; box-shadow: 10px 10px 0 var(--pink); scroll-margin-top: 20px; }
 .alpha-shell { box-shadow: 10px 10px 0 var(--acid); }
