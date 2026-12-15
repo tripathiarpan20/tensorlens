@@ -1,5 +1,5 @@
-# Last updated: 10th December 2026 from https://www.bittensor.com/docs/concepts/emissions
-# Finney mainnet note (verified at block 9,690,740): EmissionBarRank = 48 (updated 23 Nov 2026 at block 9,571,333), SubnetLimit = 160 (block 9,570,424), EmissionGateExponent = 3.
+# Last updated: 15th December 2026 (aligned with RaoFoundation/subtensor Release 505 / tag v505)
+# Finney mainnet note: EmissionBarRank = 48 (updated 23 Nov 2026 at block 9,571,333), SubnetLimit = 160 (block 9,570,424), EmissionGateExponent = 3. Release 505 removed the pre-v505 (1 - MinerBurned) TAO-share scaling, the 33% minimum miner floor, and the 33% combined burn+recycle cap.
 
 
 # Emissions (/docs/concepts/emissions)
@@ -72,37 +72,32 @@ protocol-owned alpha.
 
 ## Subnet emission shares [#subnet-emission-shares]
 
-Each block's TAO emission is divided in three steps. First, the chain turns each
+Each block's TAO emission is divided in two steps (Release 505; pre-v505 included
+an intermediate `1 − MinerBurned` scaling step). First, the chain turns each
 eligible subnet's **EMA price** into a share of total demand:
 
 ```
 demand_share_i = price_ema_i / Σ price_ema
 ```
 
-Next, the chain scales that price share by `1 − MinerBurned` and renormalizes:
+Burning or recycling miner emission (including by setting weight to the subnet
+owner / burn key on UID 0) does **not** change this share. `MinerBurned` still
+records the withheld proportion of the last tempo's miner incentive
+observably (owner-directed miner incentive is still burned or recycled at epoch
+payout without mutating live `SubnetEmissionWeights`), but the inter-subnet TAO
+split stays purely EMA-price based.
 
-```
-burn_adjusted_share_i = demand_share_i × (1 − miner_burned_i)
-                        / Σ(demand_share × (1 − miner_burned))
-```
-
-`MinerBurned` is the proportion of the last tempo's miner incentive withheld
-because it was directed to subnet-owner hotkeys. Withheld incentive counts
-whether it is recycled or burned, so changing `RecycleOrBurn` cannot bypass the
-scaling. If every adjusted weight is zero, the runtime restores the unadjusted
-price shares so emission is not stranded.
-
-Finally, the **emission gate** reduces weak burn-adjusted shares before the final
+Next, the **emission gate** reduces weak demand shares before the final
 shares are normalized. The gate has a midpoint called `theta`. By default,
-`theta` is the 32nd-highest positive adjusted share. It is normally recalculated
-every 360 blocks and stays fixed between updates. A subnet at the midpoint
-passes half of its adjusted weight. Subnets well above it pass almost all;
-subnets well below it pass much less:
+`theta` is the 32nd-highest positive demand share (`EmissionBarRank = 48` on
+Finney mainnet). It is normally recalculated every 360 blocks and stays fixed
+between updates. A subnet at the midpoint passes half of its demand weight.
+Subnets well above it pass almost all; subnets well below it pass much less:
 
 ```
-gate_i = 1 / (1 + (theta / burn_adjusted_share_i)^h)
-final_share_i = burn_adjusted_share_i × gate_i
-                / Σ(burn_adjusted_share × gate)
+gate_i = 1 / (1 + (theta / demand_share_i)^h)
+final_share_i = demand_share_i × gate_i
+                / Σ(demand_share × gate)
 ```
 
 The default exponent `h` is 3. This makes the gate gradual rather than a hard
@@ -153,9 +148,9 @@ by the subnet's [emission weight vector](/docs/concepts/emission-weights)
 owner sets within chain-enforced bounds. Subnets that have never changed it keep the
 historical split:
 
-* **18%** to the subnet owner (the `owner` slot; 0 disables the cut).
-* **41%** to miners (the `miner` slot; at least 33%).
-* **41%** to validators and their stakers (the `validator` slot; at most 50%).
+* **18%** to the subnet owner (the `owner` slot; 0 disables the cut, at most 33%, ≥ 18% on leased subnets).
+* **41%** to miners (the `miner` slot; Release 505 lifted the pre-v505 33% floor and 33% combined burn+recycle cap — miner may be 0%).
+* **41%** to validators and their stakers (the `validator` slot; at most 50% and strictly above root's baseline share).
 
 Root's **baseline share** of the subnet's emission — `V0 × x / (x + A)` with
 `V0` the default 41% validator share, `x = root_tao × TaoWeight` and `A` the

@@ -41,42 +41,43 @@ The second 3D surface uses the same x/y axes and:
 
 - z-axis: `alpha_in` after the root-proportion cap, in alpha per day.
 
-Miner burn and TAO emission are not independent scenario inputs. The white line
-on each surface is the feasible network path. The miner-burn slider evaluates
-TAO share directly; moving the TAO-emission slider numerically solves for the
-burn that produces the requested share.
+Under Bittensor Release 505, miner burn and TAO emission are independent
+scenario inputs (pre-v505 linked them via `1 - MinerBurned`). On each 3D
+surface, the solid white line shows the v505 EMA-fixed TAO share across
+`0%–100%` miner burn, while the dashed curve shows the pre-v505 burn-cut path
+for comparison. The miner-burn slider updates miner alpha liquidation only; the
+TAO-emission slider defaults to the EMA-driven share and accepts an independent
+hypothetical override (with an implied-EMA readout).
 
 The page also provides subnet selection, live/fallback provenance, cap
 diagnostics, and a fixed lower-left TaoStats API-key control.
 
 ## Core modelling decisions
 
-For subnet `i`, the model must keep this exact calculation order:
+For subnet `i`, the Release 505 model keeps this exact calculation order:
 
 ```text
 demand_share_i = price_ema_i / sum(price_ema)
 
-burn_weight_i = demand_share_i * (1 - miner_burned_i)
-burn_adjusted_share_i = burn_weight_i / sum(burn_weight)
-
-gate_i = 1 / (1 + (theta / burn_adjusted_share_i)^h)
-gated_weight_i = burn_adjusted_share_i * gate_i
+gate_i = 1 / (1 + (theta / demand_share_i)^h)
+gated_weight_i = demand_share_i * gate_i
 final_share_i = gated_weight_i / sum(gated_weight)
 ```
 
 After the gate normalization, emission is redistributed over records whose
-`subnet_emission_enabled` value is true. A scenario changes only the selected
-subnet's burn, but the complete subnet vector is recalculated. This is
-essential: changing one subnet's burn changes other subnets' normalized shares.
+`subnet_emission_enabled` value is true. Pre-v505 scaled `demand_share_i` by
+`(1 - miner_burned_i)` before gating; Release 505 removed that penalty (kept in
+`calculateLegacyPre505TaoShare` solely for the dashed comparison curve).
 
 Implementation: `app/emission-model.ts`.
 
 ### Gate
 
 - Hill exponent `h`: 3.
-- Live midpoint `theta`: the 48th-highest positive burn-adjusted demand share
-  in the freshly loaded network (`EmissionBarRank = 48` on Finney mainnet since
-  block `9,571,333` on 2026-11-23; compiled runtime default is 32).
+- Live midpoint `theta`: the 48th-highest positive EMA demand share in the
+  freshly loaded network (`EmissionBarRank = 48` on Finney mainnet since block
+  `9,571,333` on 2026-11-23; compiled runtime default is 32; pre-v505 used
+  burn-adjusted demand shares).
 - The midpoint is fixed while a user moves scenario sliders, matching the
   intended between-update behaviour.
 - A new live refresh may derive a new midpoint.
@@ -90,7 +91,8 @@ Implementation constants: `LIVE_GATE_RANK` (48) and `LIVE_GATE_EXPONENT` (3) in
 - Modelled blocks per day: `7,200` (12-second blocks).
 - Miner share of participant alpha emission: per-subnet `miner_share` from the
   subnet's `[burn, recycle, owner, validator, miner]` emission weight vector
-  (on-chain v1 floor `33%`), defaulting to the historical `41%` when unset or in
+  (Release 505 lifted the pre-v505 `33%` miner floor and `33%` combined
+  burn+recycle cap), defaulting to the historical `41%` when unset or in
   bundled fallback data.
 - Subnet alpha emission rate is halving-aware through
   `alphaEmissionRate(totalAlpha)`.
