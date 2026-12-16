@@ -114,6 +114,8 @@ test("ships finished metadata, data, and social preview", async () => {
   assert.match(page, /Y · TAO EMISSION/);
   assert.match(page, /linked-note-maturity/);
   assert.match(page, /BURN &amp; TAO EMISSION · SYNCED WITH SURFACES/);
+  assert.match(page, /Pool liquidity tax \(v508\)/);
+  assert.match(page, /PoolLiquidityTaxBps/);
   assert.match(page, /target-alpha-rank/);
   assert.match(page, /deriveTargetPriceForAlphaRank/);
   assert.match(page, /calculateTaoShare/);

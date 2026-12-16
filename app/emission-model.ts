@@ -803,6 +803,33 @@ export const DEFAULT_ROOT_STAKE_WEIGHT = 1_013_100;
 export const DEFAULT_MATURE_ROOT_PROPORTION = 0.133;
 export const DEFAULT_TAO_WEIGHT = 0.18;
 export const MAX_ALPHA_SUPPLY = 21_000_000;
+// Release 508: per-block pool liquidity tax (PoolLiquidityTaxBps, max 5_000 bps = 50%/yr).
+// Finney mainnet target is 18%/yr (1_800 bps), burning SubnetTAO and recycling SubnetAlphaIn.
+export const DEFAULT_POOL_LIQUIDITY_TAX_RATE = 0.18;
+export const MAX_POOL_LIQUIDITY_TAX_RATE = 0.50;
+
+export function dailyPoolLiquidityTaxFraction(annualTaxRate: number) {
+  const r = clamp(
+    Number.isFinite(annualTaxRate) ? annualTaxRate : 0,
+    0,
+    MAX_POOL_LIQUIDITY_TAX_RATE,
+  );
+  if (r <= 0) return 0;
+  return 1 - Math.pow(1 - r, 1 / 365);
+}
+
+export function deriveSubnetPoolAlpha(
+  subnet: Pick<SubnetPoint, "totalAlpha" | "alphaOut" | "alphaInPool">,
+) {
+  const totalAlpha = Math.max(0, Number.isFinite(subnet.totalAlpha) ? subnet.totalAlpha : 0);
+  if (typeof subnet.alphaInPool === "number" && Number.isFinite(subnet.alphaInPool) && subnet.alphaInPool >= 0) {
+    return Math.min(totalAlpha, subnet.alphaInPool);
+  }
+  if (typeof subnet.alphaOut === "number" && Number.isFinite(subnet.alphaOut) && subnet.alphaOut >= 0) {
+    return Math.max(0, totalAlpha - subnet.alphaOut);
+  }
+  return totalAlpha * 0.5;
+}
 
 export type SubnetEmissionStatus = "enabled" | "emissions-disabled" | "startup" | "inactive";
 
@@ -834,6 +861,8 @@ export type MaturityRegime = "active" | "max-cap" | "alpha-out-only";
 export type RootPropProjectionPoint = {
   day: number;
   totalAlpha: number;
+  poolAlpha: number;
+  poolTaxAlphaPerDay: number;
   rootProportion: number;
   alphaOutPerDay: number;
   alphaInPerDay: number;
@@ -865,6 +894,10 @@ export type RootPropMaturityProjection = {
   impliedRootTao: number;
   currentRootProportion: number;
   currentAlpha: number;
+  currentPoolAlpha: number;
+  poolLiquidityTaxRate: number;
+  currentPoolTaxAlphaPerDay: number;
+  currentPoolTaxTaoPerDay: number;
   targetRootProportion: number;
   targetAlpha: number;
   remainingAlphaToTarget: number;
@@ -872,6 +905,8 @@ export type RootPropMaturityProjection = {
   alphaOutOnlyTargetEtaDays: number | null;
   noRecycleTargetEtaDays: number | null;
   recycleDelayDays: number | null;
+  noPoolTaxTargetEtaDays: number | null;
+  poolTaxDelayDays: number | null;
   buybackCrossoverRootProp: number | null;
   buybackCrossoverDays: number | null;
   netPositiveDays: number | null;
@@ -1157,8 +1192,11 @@ function evaluateMaturityState(
   recycle: number,
   regime: MaturityRegime,
   blocksPerDay: number,
+  poolAlpha = 0,
+  dailyPoolTaxFraction = 0,
 ) {
   const clampedAlpha = Math.min(MAX_ALPHA_SUPPLY, Math.max(0, alpha));
+  const clampedPoolAlpha = Math.min(clampedAlpha, Math.max(0, poolAlpha));
   const rate = clampedAlpha >= MAX_ALPHA_SUPPLY ? 0 : alphaEmissionRate(clampedAlpha);
   const rp = effectiveX / (effectiveX + clampedAlpha);
   const alphaOutPerBlock = rate * (1 - recycle);
@@ -1174,6 +1212,11 @@ function evaluateMaturityState(
     : regime === "max-cap"
       ? rp * rate
       : routing.alphaIn;
+  const alphaOutDeltaPerDay = alphaOutPerBlock * blocksPerDay;
+  const alphaInInjectionPerDay = alphaInPerBlock * blocksPerDay;
+  // Release 508: pool liquidity tax recycles a matched fraction of SubnetAlphaIn out of alpha_issuance.
+  const poolTaxAlphaPerDay = clampedPoolAlpha * Math.max(0, dailyPoolTaxFraction);
+  const poolAlphaDeltaPerDay = alphaInInjectionPerDay - poolTaxAlphaPerDay;
   const minerLiq = calculateMinerLiquidation(rate, minerShare, minerBurn, spotPrice);
   const gammaSell = calculateGammaEmissionSell(rate, gammaShare, spotPrice);
   const lpCeilingTaoPerDay = lpCeilingTaoPerBlock * blocksPerDay;
@@ -1187,7 +1230,10 @@ function evaluateMaturityState(
     rp,
     alphaOutPerBlock,
     alphaInPerBlock,
-    totalDeltaPerDay: (alphaOutPerBlock + alphaInPerBlock) * blocksPerDay,
+    alphaOutDeltaPerDay,
+    poolAlphaDeltaPerDay,
+    poolTaxAlphaPerDay,
+    totalDeltaPerDay: alphaOutDeltaPerDay + poolAlphaDeltaPerDay,
     lpCeilingTaoPerDay,
     lpTaoPerDay,
     chainBuyTaoPerDay,
@@ -1199,6 +1245,7 @@ function evaluateMaturityState(
 
 function simulateMaturityTrajectory(params: {
   startAlpha: number;
+  startPoolAlpha: number;
   effectiveX: number;
   taoPerBlock: number;
   spotPrice: number;
@@ -1206,6 +1253,7 @@ function simulateMaturityTrajectory(params: {
   minerBurn: number;
   gammaShare: number;
   recycle: number;
+  poolLiquidityTaxRate: number;
   regime: MaturityRegime;
   blocksPerDay: number;
   horizonDays: number;
@@ -1214,6 +1262,7 @@ function simulateMaturityTrajectory(params: {
 }) {
   const {
     startAlpha,
+    startPoolAlpha,
     effectiveX,
     taoPerBlock,
     spotPrice,
@@ -1221,6 +1270,7 @@ function simulateMaturityTrajectory(params: {
     minerBurn,
     gammaShare,
     recycle,
+    poolLiquidityTaxRate,
     regime,
     blocksPerDay,
     horizonDays,
@@ -1228,6 +1278,7 @@ function simulateMaturityTrajectory(params: {
     watchTargets,
   } = params;
 
+  const dailyTaxFraction = dailyPoolLiquidityTaxFraction(poolLiquidityTaxRate);
   const series: RootPropProjectionPoint[] = [];
   const sampleStride = Math.max(1, Math.floor(horizonDays / 180));
   const targetCrossings = new Map<number, number | null>(
@@ -1237,6 +1288,8 @@ function simulateMaturityTrajectory(params: {
   let netPositiveDays: number | null = null;
 
   let alpha = Math.max(0, startAlpha);
+  let poolAlpha = Math.min(alpha, Math.max(0, startPoolAlpha));
+  let alphaOut = Math.max(0, alpha - poolAlpha);
   let prevState = evaluateMaturityState(
     alpha,
     effectiveX,
@@ -1248,6 +1301,8 @@ function simulateMaturityTrajectory(params: {
     recycle,
     regime,
     blocksPerDay,
+    poolAlpha,
+    dailyTaxFraction,
   );
 
   for (const target of watchTargets) {
@@ -1256,10 +1311,17 @@ function simulateMaturityTrajectory(params: {
   if (prevState.chainBuyTaoPerDay > 1e-6) buybackCrossoverDays = 0;
   if (prevState.netBuyTaoPerDay > 1e-6) netPositiveDays = 0;
 
-  const pushPoint = (day: number, currentAlpha: number, state: ReturnType<typeof evaluateMaturityState>) => {
+  const pushPoint = (
+    day: number,
+    currentAlpha: number,
+    currentPoolAlpha: number,
+    state: ReturnType<typeof evaluateMaturityState>,
+  ) => {
     series.push({
       day,
       totalAlpha: currentAlpha,
+      poolAlpha: currentPoolAlpha,
+      poolTaxAlphaPerDay: state.poolTaxAlphaPerDay,
       rootProportion: state.rp,
       alphaOutPerDay: state.alphaOutPerBlock * blocksPerDay,
       alphaInPerDay: state.alphaInPerBlock * blocksPerDay,
@@ -1272,10 +1334,12 @@ function simulateMaturityTrajectory(params: {
     });
   };
 
-  pushPoint(0, alpha, prevState);
+  pushPoint(0, alpha, poolAlpha, prevState);
 
   for (let day = 1; day <= maxSimulationDays; day++) {
-    const midAlpha = Math.min(MAX_ALPHA_SUPPLY, alpha + prevState.totalDeltaPerDay * 0.5);
+    const midAlphaOut = Math.max(0, alphaOut + prevState.alphaOutDeltaPerDay * 0.5);
+    const midPoolAlpha = Math.max(0, poolAlpha + prevState.poolAlphaDeltaPerDay * 0.5);
+    const midAlpha = Math.min(MAX_ALPHA_SUPPLY, midAlphaOut + midPoolAlpha);
     const midState = evaluateMaturityState(
       midAlpha,
       effectiveX,
@@ -1287,8 +1351,13 @@ function simulateMaturityTrajectory(params: {
       recycle,
       regime,
       blocksPerDay,
+      midPoolAlpha,
+      dailyTaxFraction,
     );
-    const nextAlpha = Math.min(MAX_ALPHA_SUPPLY, alpha + midState.totalDeltaPerDay);
+    const nextAlphaOut = Math.max(0, alphaOut + midState.alphaOutDeltaPerDay);
+    const nextPoolAlpha = Math.max(0, poolAlpha + midState.poolAlphaDeltaPerDay);
+    const nextAlpha = Math.min(MAX_ALPHA_SUPPLY, nextAlphaOut + nextPoolAlpha);
+    const clampedNextPoolAlpha = Math.min(nextAlpha, nextPoolAlpha);
     const nextState = evaluateMaturityState(
       nextAlpha,
       effectiveX,
@@ -1300,6 +1369,8 @@ function simulateMaturityTrajectory(params: {
       recycle,
       regime,
       blocksPerDay,
+      clampedNextPoolAlpha,
+      dailyTaxFraction,
     );
 
     for (const target of watchTargets) {
@@ -1320,11 +1391,13 @@ function simulateMaturityTrajectory(params: {
       netPositiveDays = day - 1 + frac;
     }
 
+    alphaOut = nextAlphaOut;
+    poolAlpha = clampedNextPoolAlpha;
     alpha = nextAlpha;
     prevState = nextState;
 
     if (day <= horizonDays && (day % sampleStride === 0 || day === horizonDays)) {
-      pushPoint(day, alpha, prevState);
+      pushPoint(day, alpha, poolAlpha, prevState);
     }
 
     const allResolved = day >= horizonDays
@@ -1343,6 +1416,8 @@ function simulateMaturityTrajectory(params: {
 
 export function projectRootPropMaturity(params: {
   currentAlpha: number;
+  currentPoolAlpha?: number;
+  currentPoolTao?: number;
   currentRootProportion: number;
   rootStakeWeight: number;
   rootStakeMultiplier?: number;
@@ -1352,6 +1427,7 @@ export function projectRootPropMaturity(params: {
   minerBurn: number;
   gammaShare?: number;
   recycleShare?: number;
+  poolLiquidityTaxRate?: number;
   regime?: MaturityRegime;
   targetRootProportion?: number;
   matureReferenceRootProportion?: number;
@@ -1363,6 +1439,14 @@ export function projectRootPropMaturity(params: {
   const horizonDays = Math.max(30, Math.min(3650, Math.round(params.horizonDays ?? 1095)));
   const maxSimulationDays = Math.max(horizonDays, 3650);
   const currentAlpha = Math.max(0, Number.isFinite(params.currentAlpha) ? params.currentAlpha : 0);
+  const currentPoolAlpha = clamp(
+    typeof params.currentPoolAlpha === "number" && Number.isFinite(params.currentPoolAlpha)
+      ? params.currentPoolAlpha
+      : currentAlpha * 0.5,
+    0,
+    currentAlpha,
+  );
+  const currentPoolTao = Math.max(0, Number.isFinite(params.currentPoolTao) ? params.currentPoolTao! : 0);
   const safeRootProp = clamp(
     Number.isFinite(params.currentRootProportion) ? params.currentRootProportion : 1,
     0,
@@ -1382,6 +1466,12 @@ export function projectRootPropMaturity(params: {
   const safeMinerBurn = clamp(Number.isFinite(params.minerBurn) ? params.minerBurn : 0, 0, 1);
   const safeGammaShare = resolveGammaShare(params.gammaShare, 0);
   const recycle = clamp(params.recycleShare ?? 0, 0, 0.99);
+  const poolLiquidityTaxRate = clamp(
+    Number.isFinite(params.poolLiquidityTaxRate) ? params.poolLiquidityTaxRate! : 0,
+    0,
+    MAX_POOL_LIQUIDITY_TAX_RATE,
+  );
+  const dailyTaxFraction = dailyPoolLiquidityTaxFraction(poolLiquidityTaxRate);
   const regime: MaturityRegime = params.regime ?? "active";
   const matureRef = clamp(params.matureReferenceRootProportion ?? DEFAULT_MATURE_ROOT_PROPORTION, 0.05, 0.8);
   const targetRootProportion = clamp(params.targetRootProportion ?? matureRef, 0.05, 0.95);
@@ -1394,6 +1484,7 @@ export function projectRootPropMaturity(params: {
 
   const primary = simulateMaturityTrajectory({
     startAlpha: currentAlpha,
+    startPoolAlpha: currentPoolAlpha,
     effectiveX: effectiveRootStakeWeight,
     taoPerBlock: safeTaoPerBlock,
     spotPrice: safeSpotPrice,
@@ -1401,6 +1492,7 @@ export function projectRootPropMaturity(params: {
     minerBurn: safeMinerBurn,
     gammaShare: safeGammaShare,
     recycle,
+    poolLiquidityTaxRate,
     regime,
     blocksPerDay,
     horizonDays,
@@ -1410,6 +1502,7 @@ export function projectRootPropMaturity(params: {
 
   const alphaOutOnly = simulateMaturityTrajectory({
     startAlpha: currentAlpha,
+    startPoolAlpha: currentPoolAlpha,
     effectiveX: effectiveRootStakeWeight,
     taoPerBlock: safeTaoPerBlock,
     spotPrice: safeSpotPrice,
@@ -1417,6 +1510,7 @@ export function projectRootPropMaturity(params: {
     minerBurn: safeMinerBurn,
     gammaShare: safeGammaShare,
     recycle,
+    poolLiquidityTaxRate,
     regime: "alpha-out-only",
     blocksPerDay,
     horizonDays,
@@ -1427,6 +1521,7 @@ export function projectRootPropMaturity(params: {
   const noRecycleTargetEtaDays = recycle > 1e-5
     ? simulateMaturityTrajectory({
       startAlpha: currentAlpha,
+      startPoolAlpha: currentPoolAlpha,
       effectiveX: effectiveRootStakeWeight,
       taoPerBlock: safeTaoPerBlock,
       spotPrice: safeSpotPrice,
@@ -1434,6 +1529,27 @@ export function projectRootPropMaturity(params: {
       minerBurn: safeMinerBurn,
       gammaShare: safeGammaShare,
       recycle: 0,
+      poolLiquidityTaxRate,
+      regime,
+      blocksPerDay,
+      horizonDays: 30,
+      maxSimulationDays,
+      watchTargets: [targetRootProportion],
+    }).targetCrossings.get(targetRootProportion) ?? null
+    : primary.targetCrossings.get(targetRootProportion) ?? null;
+
+  const noPoolTaxTargetEtaDays = poolLiquidityTaxRate > 1e-5
+    ? simulateMaturityTrajectory({
+      startAlpha: currentAlpha,
+      startPoolAlpha: currentPoolAlpha,
+      effectiveX: effectiveRootStakeWeight,
+      taoPerBlock: safeTaoPerBlock,
+      spotPrice: safeSpotPrice,
+      minerShare: safeMinerShare,
+      minerBurn: safeMinerBurn,
+      gammaShare: safeGammaShare,
+      recycle,
+      poolLiquidityTaxRate: 0,
       regime,
       blocksPerDay,
       horizonDays: 30,
@@ -1450,6 +1566,11 @@ export function projectRootPropMaturity(params: {
   const recycleDelayDays = targetEtaDays !== null && noRecycleTargetEtaDays !== null
     ? Math.max(0, targetEtaDays - noRecycleTargetEtaDays)
     : null;
+  const poolTaxDelayDays = targetEtaDays !== null && noPoolTaxTargetEtaDays !== null
+    ? Math.max(0, targetEtaDays - noPoolTaxTargetEtaDays)
+    : null;
+  const currentPoolTaxAlphaPerDay = currentPoolAlpha * dailyTaxFraction;
+  const currentPoolTaxTaoPerDay = currentPoolTao * dailyTaxFraction;
 
   const currentAlphaRate = alphaEmissionRate(currentAlpha);
   const buybackCrossoverRootProp = regime !== "alpha-out-only"
@@ -1514,6 +1635,10 @@ export function projectRootPropMaturity(params: {
     impliedRootTao,
     currentRootProportion,
     currentAlpha,
+    currentPoolAlpha,
+    poolLiquidityTaxRate,
+    currentPoolTaxAlphaPerDay,
+    currentPoolTaxTaoPerDay,
     targetRootProportion,
     targetAlpha,
     remainingAlphaToTarget,
@@ -1521,6 +1646,8 @@ export function projectRootPropMaturity(params: {
     alphaOutOnlyTargetEtaDays,
     noRecycleTargetEtaDays,
     recycleDelayDays,
+    noPoolTaxTargetEtaDays,
+    poolTaxDelayDays,
     buybackCrossoverRootProp,
     buybackCrossoverDays: primary.buybackCrossoverDays,
     netPositiveDays: primary.netPositiveDays,

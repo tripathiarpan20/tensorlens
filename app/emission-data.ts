@@ -26,6 +26,7 @@ export type SubnetPoint = {
   ownerHotkey?: string;
   alphaStaked?: number;
   alphaOut?: number;
+  alphaInPool?: number;
   protocolAlpha?: number;
 };
 

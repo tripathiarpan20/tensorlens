@@ -19,11 +19,14 @@ import {
   computeRateLimitCooldownMs,
   CONVICTION_MIN_SUBNET_AGE_BLOCKS,
   CONVICTION_TAKEOVER_SHARE,
+  dailyPoolLiquidityTaxFraction,
   DEFAULT_EMISSION_WEIGHTS,
+  DEFAULT_POOL_LIQUIDITY_TAX_RATE,
   deriveAlphaPriceRanks,
   deriveMatureRootProportion,
   deriveNetworkRootStakeWeight,
   deriveRankGateBar,
+  deriveSubnetPoolAlpha,
   deriveTargetPriceForAlphaRank,
   estimateDaysToTargetAlpha,
   estimateLpCeilingAndMaturity,
@@ -31,6 +34,7 @@ import {
   getEmissionWeightBounds,
   getSubnetEmissionStatus,
   isSubnetEmissionsDisabled,
+  MAX_POOL_LIQUIDITY_TAX_RATE,
   projectRootPropMaturity,
   resolveGammaShare,
   resolveMinerShare,
@@ -624,17 +628,50 @@ test("root prop maturity projection models decay, buyback crossover, regime orde
   const sn51 = SUBNETS.find((subnet) => subnet.netuid === 51);
   const matureProj = projectRootPropMaturity({
     currentAlpha: sn51.totalAlpha,
+    currentPoolAlpha: deriveSubnetPoolAlpha(sn51),
+    currentPoolTao: sn51.totalTao,
     currentRootProportion: sn51.rootProportion,
     rootStakeWeight: x,
     taoPerBlock: 455.52 / 7200,
     spotPrice: sn51.spotPrice,
     minerShare: sn51.minerShare,
     minerBurn: sn51.minerBurned,
+    poolLiquidityTaxRate: DEFAULT_POOL_LIQUIDITY_TAX_RATE,
     targetRootProportion: 0.135,
     matureReferenceRootProportion: 0.135,
   });
   assert.equal(matureProj.targetEtaDays, 0);
   assert.equal(matureProj.buybackCrossoverDays, 0);
+  assert.ok(matureProj.currentPoolAlpha > 2_000_000);
+  assert.ok(matureProj.currentPoolTaxAlphaPerDay > 1_000);
+  assert.ok(matureProj.currentPoolTaxTaoPerDay > 50);
+
+  // Release 508 pool liquidity tax: daily compounding matches annual rate and slows root_prop maturity.
+  assert.equal(dailyPoolLiquidityTaxFraction(0), 0);
+  const f18 = dailyPoolLiquidityTaxFraction(0.18);
+  assert.ok(Math.abs(Math.pow(1 - f18, 365) - 0.82) < 1e-12);
+  assert.equal(dailyPoolLiquidityTaxFraction(0.95), dailyPoolLiquidityTaxFraction(MAX_POOL_LIQUIDITY_TAX_RATE));
+
+  const taxed18 = projectRootPropMaturity({
+    ...baseParams,
+    currentPoolAlpha: 130_000,
+    currentPoolTao: 3_500,
+    poolLiquidityTaxRate: 0.18,
+    regime: "active",
+  });
+  const taxed50 = projectRootPropMaturity({
+    ...baseParams,
+    currentPoolAlpha: 130_000,
+    currentPoolTao: 3_500,
+    poolLiquidityTaxRate: 0.50,
+    regime: "active",
+  });
+  assert.ok(taxed18.targetEtaDays !== null && active.targetEtaDays !== null);
+  assert.ok(taxed18.targetEtaDays > active.targetEtaDays);
+  assert.ok(taxed18.poolTaxDelayDays !== null && taxed18.poolTaxDelayDays > 5);
+  assert.ok(taxed50.targetEtaDays !== null && taxed50.targetEtaDays > taxed18.targetEtaDays);
+  assert.ok(taxed18.series[0].poolAlpha === 130_000);
+  assert.ok(taxed18.series[0].poolTaxAlphaPerDay > 0);
 });
 
 test("alpha price rank orders subnets by descending spot price with deterministic netuid tie-breaking", () => {
