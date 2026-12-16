@@ -34,17 +34,20 @@ import {
   computeRateLimitCooldownMs,
   CONVICTION_MIN_SUBNET_AGE_BLOCKS,
   CONVICTION_TAKEOVER_SHARE,
+  DEFAULT_POOL_LIQUIDITY_TAX_RATE,
   DEFAULT_TAO_WEIGHT,
   deriveAlphaPriceRanks,
   deriveMatureRootProportion,
   deriveNetworkRootStakeWeight,
   deriveRankGateBar,
+  deriveSubnetPoolAlpha,
   deriveTargetPriceForAlphaRank,
   estimateLpCeilingAndMaturity,
   estimateSubnetMaturityPeriod,
   getEmissionWeightBounds,
   getSubnetEmissionStatus,
   isSubnetEmissionsDisabled,
+  MAX_POOL_LIQUIDITY_TAX_RATE,
   projectRootPropMaturity,
   resolveGammaShare,
   resolveMinerShare,
@@ -1213,6 +1216,7 @@ export default function Home() {
   const [maturityRegime, setMaturityRegime] = useState<MaturityRegime>("active");
   const [maturityHorizonDays, setMaturityHorizonDays] = useState(1095);
   const [maturityRecycleOverride, setMaturityRecycleOverride] = useState<number | null>(null);
+  const [maturityPoolTaxPct, setMaturityPoolTaxPct] = useState(DEFAULT_POOL_LIQUIDITY_TAX_RATE * 100);
   const [maturityRootStakeDeltaPct, setMaturityRootStakeDeltaPct] = useState(0);
   const [maturityChartMode, setMaturityChartMode] = useState<MaturityChartMode>("root-prop");
   const [maturityScrubIndex, setMaturityScrubIndex] = useState<number | null>(null);
@@ -1521,9 +1525,17 @@ export default function Home() {
   const effectiveMaturityRecycle = maturityRecycleOverride !== null
     ? maturityRecycleOverride / 100
     : activeWeights.recycle;
+  const basePoolAlpha = deriveSubnetPoolAlpha(baseSelectedSubnet);
+  const selectedPoolAlpha = effectiveRootPropOverride !== null && hypotheticalTotalAlpha !== null
+    ? (baseSelectedSubnet.totalAlpha > 0
+      ? hypotheticalTotalAlpha * (basePoolAlpha / baseSelectedSubnet.totalAlpha)
+      : hypotheticalTotalAlpha * 0.5)
+    : basePoolAlpha;
   const maturityProjection = activeTab === "maturity"
     ? projectRootPropMaturity({
       currentAlpha: selectedSubnet.totalAlpha,
+      currentPoolAlpha: selectedPoolAlpha,
+      currentPoolTao: selectedSubnet.totalTao,
       currentRootProportion: selectedSubnet.rootProportion,
       rootStakeWeight: networkRootStakeWeight,
       rootStakeMultiplier: 1 + maturityRootStakeDeltaPct / 100,
@@ -1533,6 +1545,7 @@ export default function Home() {
       minerBurn: burn,
       gammaShare,
       recycleShare: effectiveMaturityRecycle,
+      poolLiquidityTaxRate: maturityPoolTaxPct / 100,
       regime: maturityRegime,
       targetRootProportion: maturityTargetPct / 100,
       matureReferenceRootProportion: networkMatureRootProp,
@@ -1551,6 +1564,8 @@ export default function Home() {
           const status = getSubnetEmissionStatus(subnet);
           const quick = projectRootPropMaturity({
             currentAlpha: subnet.totalAlpha,
+            currentPoolAlpha: deriveSubnetPoolAlpha(subnet),
+            currentPoolTao: subnet.totalTao,
             currentRootProportion: subnet.rootProportion,
             rootStakeWeight: networkRootStakeWeight,
             taoPerBlock: disabled
@@ -1561,6 +1576,7 @@ export default function Home() {
             minerBurn: subnet.minerBurned,
             gammaShare: resolveGammaShare(subnet.gammaShare, 0),
             recycleShare: subnet.recycleShare ?? 0,
+            poolLiquidityTaxRate: maturityPoolTaxPct / 100,
             regime: disabled ? "alpha-out-only" : "active",
             targetRootProportion: networkMatureRootProp,
             matureReferenceRootProportion: networkMatureRootProp,
@@ -1569,7 +1585,7 @@ export default function Home() {
           });
           return { subnet, status, disabled, targetEtaDays: quick.targetEtaDays };
         }),
-    [activeTab, allSubnets, gateBar, gateExponent, modelSubnets, networkMatureRootProp, networkRootStakeWeight],
+    [activeTab, allSubnets, gateBar, gateExponent, maturityPoolTaxPct, modelSubnets, networkMatureRootProp, networkRootStakeWeight],
   );
   const gatePassInfo = calculateSubnetGatePassThrough(
     scenarioSubnets,
@@ -1620,6 +1636,7 @@ export default function Home() {
     setMaturityRegime("active");
     setMaturityHorizonDays(1095);
     setMaturityRecycleOverride(null);
+    setMaturityPoolTaxPct(DEFAULT_POOL_LIQUIDITY_TAX_RATE * 100);
     setMaturityRootStakeDeltaPct(0);
     setMaturityScrubIndex(null);
   };
@@ -1975,7 +1992,7 @@ export default function Home() {
       </nav>
 
       <header className="hero">
-        <div className="eyebrow">BITTENSOR EMISSIONS LAB / 01 · RELEASE 505</div>
+        <div className="eyebrow">BITTENSOR EMISSIONS LAB / 01 · RELEASE 505–508</div>
         <h1>See where emission<br /><em>value diverges.</em></h1>
         <p>Model how EMA-driven TAO shares, miner burn (UID 0), eTAO splits and outgoing Gamma emission reshape a subnet&apos;s TAO allocation, miner value, capped liquidity injection and chain-buy surplus — using one coherent TaoStats snapshot when connected. Reflects Bittensor Release 505 (unlike pre-v505, miner burn no longer cuts TAO share and the 33% miner floor / burn+recycle cap are lifted). Calculations focus on miner emission liquidation and chain-executed Gamma emission sells, excluding other factors such as owner emission allocation and validator emission allocation.</p>
       </header>
@@ -3316,7 +3333,7 @@ export default function Home() {
               <small>
                 {maturityProjection.targetEtaDays === 0
                   ? `Already at or below ${maturityTargetPct.toFixed(1)}% root_prop`
-                  : `${slotMaturity.status === "startup" && !simulateEnabled ? "Once activated · " : ""}Est. ${projectedCalendarDate(captureIso, maturityProjection.targetEtaDays)}${maturityProjection.recycleDelayDays && maturityProjection.recycleDelayDays >= 1 ? ` · +${Math.round(maturityProjection.recycleDelayDays)}d from recycle` : ""}`}
+                  : `${slotMaturity.status === "startup" && !simulateEnabled ? "Once activated · " : ""}Est. ${projectedCalendarDate(captureIso, maturityProjection.targetEtaDays)}${maturityProjection.recycleDelayDays && maturityProjection.recycleDelayDays >= 1 ? ` · +${Math.round(maturityProjection.recycleDelayDays)}d recycle` : ""}${maturityProjection.poolTaxDelayDays && maturityProjection.poolTaxDelayDays >= 1 ? ` · +${Math.round(maturityProjection.poolTaxDelayDays)}d pool tax` : ""}`}
               </small>
             </article>
             <article>
@@ -3555,6 +3572,41 @@ export default function Home() {
                 <p className="maturity-field-hint">Recycled α is removed from alpha_issuance (slows maturity); burned α stays counted in alpha_issuance. Release 505 lifted the pre-v505 33% burn+recycle cap.</p>
 
                 <label className="range-label maturity-compact-slider">
+                  <span>Pool liquidity tax (v508)</span>
+                  <output>{maturityPoolTaxPct.toFixed(0)}%/yr</output>
+                  <input
+                    type="range"
+                    min={0}
+                    max={MAX_POOL_LIQUIDITY_TAX_RATE * 100}
+                    step={1}
+                    value={maturityPoolTaxPct}
+                    onChange={(event) => setMaturityPoolTaxPct(Number(event.target.value))}
+                  />
+                  <span className="range-min">0% (pre-v508)</span>
+                  <span className="range-max">{MAX_POOL_LIQUIDITY_TAX_RATE * 100}% chain max</span>
+                </label>
+                <div className="maturity-presets" role="group" aria-label="Pool liquidity tax presets">
+                  {[
+                    { pct: 0, label: "0% Off" },
+                    { pct: 18, label: "18% v508" },
+                    { pct: 30, label: "30%" },
+                    { pct: 50, label: "50% Max" },
+                  ].map((preset) => (
+                    <button
+                      type="button"
+                      key={preset.pct}
+                      className={Math.abs(maturityPoolTaxPct - preset.pct) < 0.05 ? "is-active" : ""}
+                      onClick={() => setMaturityPoolTaxPct(preset.pct)}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="maturity-field-hint">
+                  Chain-controlled (<code>PoolLiquidityTaxBps</code>, max 50%/yr). Recycles <strong>{compactAlpha(maturityProjection.currentPoolTaxAlphaPerDay)}/d</strong> of <code>SubnetAlphaIn</code> ({(maturityProjection.currentPoolAlpha / 1_000_000).toFixed(2)}M α pool) out of <code>alpha_issuance</code> and burns <strong>{compactTao(maturityProjection.currentPoolTaxTaoPerDay)}/d</strong> of <code>SubnetTAO</code> without moving spot price.{maturityProjection.poolTaxDelayDays && maturityProjection.poolTaxDelayDays >= 1 ? ` Adds ~+${Math.round(maturityProjection.poolTaxDelayDays)}d to target ETA vs 0% tax.` : ""}
+                </p>
+
+                <label className="range-label maturity-compact-slider">
                   <span>Global root TAO / weight (x)</span>
                   <output>{maturityRootStakeDeltaPct > 0 ? `+${maturityRootStakeDeltaPct}%` : `${maturityRootStakeDeltaPct}%`}</output>
                   <input
@@ -3621,8 +3673,8 @@ export default function Home() {
                       <b>{(scrubbedPoint.rootProportion * 100).toFixed(2)}%</b>
                       <small>
                         {maturityRegime === "alpha-out-only"
-                          ? `${(scrubbedPoint.totalAlpha / 1_000_000).toFixed(2)}M α · 0 τ/d TAO inflow · future LP ceiling ${compactTao(scrubbedPoint.lpCeilingTaoPerDay)}/d · Sell ${compactTao(scrubbedPoint.sellTaoPerDay)}/d · Root vali ${(scrubbedPoint.rootValidatorShare * 100).toFixed(2)}%`
-                          : `${(scrubbedPoint.totalAlpha / 1_000_000).toFixed(2)}M α · LP ${compactTao(scrubbedPoint.lpTaoPerDay)}/d · Buy ${compactTao(scrubbedPoint.chainBuyTaoPerDay)}/d · Sell ${compactTao(scrubbedPoint.sellTaoPerDay)}/d · Root vali ${(scrubbedPoint.rootValidatorShare * 100).toFixed(2)}%`}
+                          ? `${(scrubbedPoint.totalAlpha / 1_000_000).toFixed(2)}M α · 0 τ/d TAO inflow · future LP ceiling ${compactTao(scrubbedPoint.lpCeilingTaoPerDay)}/d · Sell ${compactTao(scrubbedPoint.sellTaoPerDay)}/d${scrubbedPoint.poolTaxAlphaPerDay > 0.5 ? ` · Pool tax −${compactAlpha(scrubbedPoint.poolTaxAlphaPerDay)}/d` : ""} · Root vali ${(scrubbedPoint.rootValidatorShare * 100).toFixed(2)}%`
+                          : `${(scrubbedPoint.totalAlpha / 1_000_000).toFixed(2)}M α · LP ${compactTao(scrubbedPoint.lpTaoPerDay)}/d · Buy ${compactTao(scrubbedPoint.chainBuyTaoPerDay)}/d · Sell ${compactTao(scrubbedPoint.sellTaoPerDay)}/d${scrubbedPoint.poolTaxAlphaPerDay > 0.5 ? ` · Pool tax −${compactAlpha(scrubbedPoint.poolTaxAlphaPerDay)}/d` : ""} · Root vali ${(scrubbedPoint.rootValidatorShare * 100).toFixed(2)}%`}
                       </small>
                     </>
                   ) : (
@@ -3698,7 +3750,7 @@ export default function Home() {
                 <span>04 · GLOBAL ROOT STAKE FACTOR (x = ROOT_TAO × {DEFAULT_TAO_WEIGHT})</span>
                 <strong>Driven by staker/validator rotation out of Root (SN0) &amp; governance</strong>
                 <p>
-                  <code>x</code> shrinks whenever TAO holders and validators manually <strong>unstake from Root (SN0)</strong> to rotate into subnet alpha tokens (reducing global <code>root_tao</code>, currently ~{(maturityProjection.baseRootStakeWeight / DEFAULT_TAO_WEIGHT / 1_000_000).toFixed(2)}M τ), or if chain governance lowers <code>tao_weight</code> ({DEFAULT_TAO_WEIGHT}). Because <code>root_tao</code> is shared network-wide, no single owner controls it—but broad rotation from Root into dTAO alphas immediately lowers <code>root_prop</code> and speeds up maturity across every subnet.
+                  <code>x</code> shrinks whenever TAO holders and validators manually <strong>unstake from Root (SN0)</strong> to rotate into subnet alpha tokens (reducing global <code>root_tao</code>, currently ~{(maturityProjection.baseRootStakeWeight / DEFAULT_TAO_WEIGHT / 1_000_000).toFixed(2)}M τ), or if chain governance lowers <code>tao_weight</code> ({DEFAULT_TAO_WEIGHT}). Similarly, Release 508&apos;s chain-controlled <strong>18%/yr pool liquidity tax</strong> (<code>PoolLiquidityTaxBps</code>) recycles <code>SubnetAlphaIn</code> out of <code>alpha_issuance</code> (and burns matched <code>SubnetTAO</code>, price-neutrally), slightly slowing <code>root_prop</code> decay on larger pools without changing spot price.
                 </p>
               </article>
             </div>

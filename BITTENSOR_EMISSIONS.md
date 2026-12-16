@@ -1,5 +1,5 @@
-# Last updated: 16th December 2026 from https://www.bittensor.com/docs/concepts/emissions (verified against live Finney Runtime v507, finalized from block 9,730,747)
-# Finney mainnet note: EmissionBarRank = 48 (updated 23 Nov 2026 at block 9,571,333), SubnetLimit = 160 (block 9,570,424), EmissionGateExponent = 3. Release 505 emission changes went live on Finney mainnet with v506 (2026-12-15 16:20 UTC) and remain unchanged in v507 (2026-12-15 23:34 UTC): pre-v505 (1 - MinerBurned) TAO-share scaling, the 33% minimum miner floor, and the 33% combined burn+recycle cap are all removed.
+# Last updated: 16th December 2026 from https://www.bittensor.com/docs/concepts/emissions (verified against live Finney Runtime v508)
+# Finney mainnet note: EmissionBarRank = 48 (updated 23 Nov 2026 at block 9,571,333), SubnetLimit = 160 (block 9,570,424), EmissionGateExponent = 3. Release 505 emission changes went live on Finney mainnet with v506 (2026-12-15 16:20 UTC), unchanged in v507–v508. Release 508 (2026-12-16) added the per-block price-neutral Pool Liquidity Tax (PoolLiquidityTaxBps, 18%/yr target, max 50%/yr) and unified TAO burn/recycle accounting (RemovalMode::Burn default).
 
 
 # Emissions (/docs/concepts/emissions)
@@ -145,6 +145,27 @@ price is the weighted ratio, not exactly `TAO / alpha`. Pool liquidity is
 protocol-owned by default: the chain has a user-liquidity feature (per-subnet
 `user_liquidity_enabled` toggle, off by default) but with it off there are no
 user LP positions or LP tokens.
+
+### Pool liquidity tax and unified TAO burn accounting (Release 508)
+
+Starting in **Runtime v508** (`pallets/subtensor/src/coinbase/pool_liquidity_tax.rs`),
+every non-root subnet pool removes the same compounded per-block fraction
+`f = 1 − (1 − r)^(1/BLOCKS_PER_YEAR)` from both `SubnetTAO` and `SubnetAlphaIn`
+(default `0` at upgrade, settable by root via `PoolLiquidityTaxBps` up to `5,000`
+bps = `50%/yr`, with `1,800` bps = `18%/yr` announced for Finney mainnet).
+Because both reserves shrink by the exact same proportion, **spot price is
+unchanged** (while pool depth becomes thinner / less sticky):
+
+* **TAO side:** routed through `recycle_or_burn_tao` under the new global
+  `RemovalMode::Burn` default (`pallets/subtensor/src/coinbase/tao.rs`), which
+  reduces circulating `Balances` issuance and increments `TotalTaoBurned` while
+  keeping Subtensor `TotalIssuance` fixed (so the TAO halving schedule is
+  unaffected).
+* **Alpha side:** removed from `SubnetAlphaIn` and recycled via
+  `recycle_subnet_alpha` (`pallets/subtensor/src/coinbase/alpha.rs`), which
+  **reduces `alpha_issuance` (`SubnetAlphaIn + SubnetAlphaOut`)** — offsetting
+  new alpha issuance, slowing `root_prop` decay over time, and stretching alpha
+  halving timelines on pools with large `SubnetAlphaIn` reserves.
 
 ## The per-tempo split [#the-per-tempo-split]
 

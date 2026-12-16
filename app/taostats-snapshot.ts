@@ -145,6 +145,7 @@ export function buildLiveSnapshot(payload: TaoStatsSnapshotPayload): LiveSnapsho
     const totalAlpha = perToken(pool.total_alpha);
     const alphaStaked = optionalPerToken(pool.alpha_staked);
     const alphaOut = optionalPerToken(pool.alpha_out);
+    const alphaInPool = optionalPerToken(pool.alpha_in_pool);
     const protocolAlpha = optionalPerToken(pool.subnet_protocol_alpha);
     const ownerColdkey = optionalString(row.owner);
     const ownerHotkey = optionalString(row.owner_hotkey);
@@ -178,6 +179,7 @@ export function buildLiveSnapshot(payload: TaoStatsSnapshotPayload): LiveSnapsho
       ...(ownerHotkey ? { ownerHotkey } : {}),
       ...(alphaStaked !== null ? { alphaStaked } : {}),
       ...(alphaOut !== null ? { alphaOut } : {}),
+      ...(alphaInPool !== null ? { alphaInPool } : {}),
       ...(protocolAlpha !== null ? { protocolAlpha } : {}),
       emissionEligible: eligible,
       emaFromReference: false,
