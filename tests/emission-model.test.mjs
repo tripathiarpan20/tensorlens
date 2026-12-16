@@ -673,32 +673,36 @@ test("alpha price rank orders subnets by descending spot price with deterministi
 });
 
 test("EMA convergence mode sets steady-state EMA (capped at 1.0), lifts young-subnet TAO share, and updates maturity crossover", () => {
-  const sn136 = SUBNETS.find((subnet) => subnet.netuid === 136);
-  assert.ok(sn136, "expected young subnet SN136 in bundled snapshot");
   const gateBar = deriveRankGateBar(SUBNETS, 48);
   const x = deriveNetworkRootStakeWeight(SUBNETS);
+  const youngSubnet = SUBNETS.find(
+    (subnet) => subnet.emissionEnabled
+      && subnet.rootProportion > 0.5
+      && calculateSubnetGatePassThrough(SUBNETS, gateBar, 3, subnet.netuid).gatePassThrough < 0.05,
+  );
+  assert.ok(youngSubnet, "expected a young low-EMA enabled subnet in bundled snapshot");
 
-  // Baseline SN136 has tiny lagging EMA and near-zero θ-gate pass-through.
-  const baseShare = calculateTaoShare(SUBNETS, gateBar, 3, 136, sn136.minerBurned);
-  const baseGate = calculateSubnetGatePassThrough(SUBNETS, gateBar, 3, 136, sn136.minerBurned);
+  // Baseline young subnet has tiny lagging EMA and near-zero θ-gate pass-through.
+  const baseShare = calculateTaoShare(SUBNETS, gateBar, 3, youngSubnet.netuid, youngSubnet.minerBurned);
+  const baseGate = calculateSubnetGatePassThrough(SUBNETS, gateBar, 3, youngSubnet.netuid, youngSubnet.minerBurned);
   assert.ok(baseGate.gatePassThrough < 0.05);
 
-  // Converging EMA to a sustained 0.02 τ target lifts SN136 across the rank-48 θ gate.
-  const converged = applyAlphaPriceScenario(SUBNETS, 136, 0.02, "converge");
-  const convergedSn136 = converged.find((subnet) => subnet.netuid === 136);
-  assert.equal(convergedSn136.spotPrice, 0.02);
-  assert.equal(convergedSn136.emaPrice, 0.02);
+  // Converging EMA to a sustained 0.02 τ target lifts the subnet across the rank-48 θ gate.
+  const converged = applyAlphaPriceScenario(SUBNETS, youngSubnet.netuid, 0.02, "converge");
+  const convergedYoung = converged.find((subnet) => subnet.netuid === youngSubnet.netuid);
+  assert.equal(convergedYoung.spotPrice, 0.02);
+  assert.equal(convergedYoung.emaPrice, 0.02);
 
-  const convergedShare = calculateTaoShare(converged, gateBar, 3, 136, sn136.minerBurned);
-  const convergedGate = calculateSubnetGatePassThrough(converged, gateBar, 3, 136, sn136.minerBurned);
+  const convergedShare = calculateTaoShare(converged, gateBar, 3, youngSubnet.netuid, youngSubnet.minerBurned);
+  const convergedGate = calculateSubnetGatePassThrough(converged, gateBar, 3, youngSubnet.netuid, youngSubnet.minerBurned);
   assert.ok(convergedGate.gatePassThrough > 0.75);
   assert.ok(convergedShare > baseShare * 10);
 
   // Protocol caps EMA input at 1.0 τ even if target spot exceeds 1.0 τ.
-  const highTarget = applyAlphaPriceScenario(SUBNETS, 136, 1.5, "converge");
-  const highSn136 = highTarget.find((subnet) => subnet.netuid === 136);
-  assert.equal(highSn136.spotPrice, 1.5);
-  assert.equal(highSn136.emaPrice, 1);
+  const highTarget = applyAlphaPriceScenario(SUBNETS, youngSubnet.netuid, 1.5, "converge");
+  const highYoung = highTarget.find((subnet) => subnet.netuid === youngSubnet.netuid);
+  assert.equal(highYoung.spotPrice, 1.5);
+  assert.equal(highYoung.emaPrice, 1);
 
   // Works on zero-EMA startup slots (SN109) when combined with simulated enablement.
   const sn109 = INACTIVE_SUBNETS.find((subnet) => subnet.netuid === 109);
@@ -712,23 +716,23 @@ test("EMA convergence mode sets steady-state EMA (capped at 1.0), lifts young-su
 
   // Feeding converged target price & TAO inflow into projectRootPropMaturity unlocks buyback crossover & faster maturity.
   const baseProj = projectRootPropMaturity({
-    currentAlpha: sn136.totalAlpha,
-    currentRootProportion: sn136.rootProportion,
+    currentAlpha: youngSubnet.totalAlpha,
+    currentRootProportion: youngSubnet.rootProportion,
     rootStakeWeight: x,
     taoPerBlock: baseShare * 0.5,
-    spotPrice: sn136.spotPrice,
-    minerShare: resolveMinerShare(sn136.minerShare),
-    minerBurn: sn136.minerBurned,
+    spotPrice: youngSubnet.spotPrice,
+    minerShare: resolveMinerShare(youngSubnet.minerShare),
+    minerBurn: youngSubnet.minerBurned,
     targetRootProportion: 0.25,
   });
   const pumpedProj = projectRootPropMaturity({
-    currentAlpha: convergedSn136.totalAlpha,
-    currentRootProportion: convergedSn136.rootProportion,
+    currentAlpha: convergedYoung.totalAlpha,
+    currentRootProportion: convergedYoung.rootProportion,
     rootStakeWeight: x,
     taoPerBlock: convergedShare * 0.5,
-    spotPrice: convergedSn136.spotPrice,
-    minerShare: resolveMinerShare(convergedSn136.minerShare),
-    minerBurn: convergedSn136.minerBurned,
+    spotPrice: convergedYoung.spotPrice,
+    minerShare: resolveMinerShare(convergedYoung.minerShare),
+    minerBurn: convergedYoung.minerBurned,
     targetRootProportion: 0.25,
   });
   assert.ok(pumpedProj.buybackCrossoverRootProp !== null && pumpedProj.buybackCrossoverRootProp > 0.15);
