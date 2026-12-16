@@ -1,5 +1,5 @@
-# Last updated: 15th December 2026 (aligned with RaoFoundation/subtensor Release 505 / tag v505)
-# Finney mainnet note: EmissionBarRank = 48 (updated 23 Nov 2026 at block 9,571,333), SubnetLimit = 160 (block 9,570,424), EmissionGateExponent = 3. Release 505 removed the pre-v505 (1 - MinerBurned) TAO-share scaling, the 33% minimum miner floor, and the 33% combined burn+recycle cap.
+# Last updated: 16th December 2026 from https://www.bittensor.com/docs/concepts/emissions (verified against live Finney Runtime v507, finalized from block 9,730,747)
+# Finney mainnet note: EmissionBarRank = 48 (updated 23 Nov 2026 at block 9,571,333), SubnetLimit = 160 (block 9,570,424), EmissionGateExponent = 3. Release 505 emission changes went live on Finney mainnet with v506 (2026-12-15 16:20 UTC) and remain unchanged in v507 (2026-12-15 23:34 UTC): pre-v505 (1 - MinerBurned) TAO-share scaling, the 33% minimum miner floor, and the 33% combined burn+recycle cap are all removed.
 
 
 # Emissions (/docs/concepts/emissions)
@@ -87,6 +87,14 @@ observably (owner-directed miner incentive is still burned or recycled at epoch
 payout without mutating live `SubnetEmissionWeights`), but the inter-subnet TAO
 split stays purely EMA-price based.
 
+> **Runtime vs. docs note (`v505–v507`):** Live `bittensor.com/docs/concepts/emissions`
+> still mentions syncing `MinerBurned` into the subnet's emission weight vector
+> burn/recycle slot from commit `9eb9699360`. In the actual live runtime
+> (`ca25156cfe`, shipped in `v505`/`v506`/`v507`), `run_coinbase.rs` does **not**
+> mutate `SubnetEmissionWeights` from `MinerBurned` because doing so would
+> double-withhold miner payouts on the next tempo; `MinerBurned` is observational
+> only while epoch payout withholds owner-directed incentive once.
+
 Next, the **emission gate** reduces weak demand shares before the final
 shares are normalized. The gate has a midpoint called `theta`. By default,
 `theta` is the 32nd-highest positive demand share (`EmissionBarRank = 48` on
@@ -104,7 +112,7 @@ The default exponent `h` is 3. This makes the gate gradual rather than a hard
 cutoff. A very small share can still round down to zero. If every gated value
 rounds to zero, the runtime restores the ungated price shares so emission is
 not stranded. See
-[`get_shares`](/code/pallets/subtensor/src/coinbase/subnet_emissions.rs#L354-L476).
+[`get_shares`](/code/pallets/subtensor/src/coinbase/subnet_emissions.rs#L356-L362).
 
 An emission-disabled subnet receives no TAO-side share; its share is
 redistributed among enabled subnets. That also stops its `tao_in` and

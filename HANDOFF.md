@@ -45,9 +45,10 @@ Under Bittensor Release 505, miner burn and TAO emission are independent
 scenario inputs (pre-v505 linked them via `1 - MinerBurned`). On each 3D
 surface, the solid white line shows the v505 EMA-fixed TAO share across
 `0%–100%` miner burn, while the dashed curve shows the pre-v505 burn-cut path
-for comparison. The miner-burn slider updates miner alpha liquidation only; the
-TAO-emission slider defaults to the EMA-driven share and accepts an independent
-hypothetical override (with an implied-EMA readout).
+for comparison. The miner-burn slider updates miner alpha liquidation only; the TAO-emission
+slider is grayed out (locked to the live EMA-driven share) by default and
+becomes editable only when the user enables the `Model hypothetical TAO emission
+jump` checkbox (displaying the implied EMA price via `solveEmaForTaoShare`).
 
 The page also provides subnet selection, live/fallback provenance, cap
 diagnostics, and a fixed lower-left TaoStats API-key control.
@@ -138,7 +139,7 @@ The initial bundled dataset mixed an older price-EMA capture from 2026-08-11
 with live pool/eligibility/enablement values from 2026-09-04. The formula was
 internally applying its stages, but to an incoherent network snapshot.
 
-For the old fallback, SN64 at 0% burn moved through approximately:
+For the old pre-v505 fallback, SN64 at 0% burn moved through approximately:
 
 ```text
 raw EMA share                  6.586%
@@ -255,13 +256,18 @@ refresh is expected to change them.
   `app/globals.css`.
 - Two custom canvas-based 3D surfaces; no third-party charting dependency.
 - Mouse/touch rotation and zoom plus keyboard support must remain intact.
-- The coloured plane shows the mathematical x/y surface; the white line shows
-  burn/emission pairs the network can actually produce; a ring marks the active
+- The coloured plane shows the mathematical x/y surface; the solid white line
+  shows the `v505` EMA-fixed TAO share across `0%–100%` burn, the dashed line
+  shows the `pre-v505` burn-cut reference curve, and a ring marks the active
   scenario.
-- Bidirectionally linked sliders: burn calculates share, while share uses a
-  48-iteration binary solve for burn.
-- Only emission-enabled subnets appear in the selector.
-- Selecting another subnet resets the scenario to that subnet's reference burn.
+- Decoupled sliders: miner burn reduces miner alpha liquidation only; the TAO
+  emission slider is disabled/grayed out by default (tracking EMA + θ) and
+  unlocked via the opt-in `Model hypothetical TAO emission jump` checkbox (with
+  implied EMA computed by `solveEmaForTaoShare`).
+- Both enabled and emission-disabled/startup subnets are selectable (with
+  filter pills).
+- Selecting another subnet resets the scenario to that subnet's reference burn
+  and clears any hypothetical TAO emission override.
 - Lower-left fixed API-key dock with password masking, show/hide, live status,
   Load live, and Refresh live.
 - Before loading a key, the page prominently says `HISTORICAL FALLBACK`.
@@ -275,8 +281,9 @@ refresh is expected to change them.
 - `app/page.tsx`: UI state, 3D canvas renderer, sliders, scenario readouts, and
   live snapshot loading.
 - `app/globals.css`: responsive styling and live/fallback states.
-- `app/emission-model.ts`: network-wide share calculation, inverse burn solve,
-  alpha halving rate, and rank gate derivation.
+- `app/emission-model.ts`: v505 EMA share calculation, legacy pre-v505
+  comparison curve, implied-EMA solver, emission-weight bounds, alpha halving
+  rate, rank gate derivation, maturity projection, and conviction takeover math.
 - `app/emission-data.ts`: bundled historical fallback and modelling constants.
 - `app/taostats-snapshot.ts`: TaoStats response normalization and live gate
   derivation.
