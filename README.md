@@ -1,35 +1,46 @@
 # Tensor Lens — Bittensor Emissions Lab
 
 Tensor Lens gives subnet owners and miners a shared view of the same emissions
-system. Explore how miner burn changes a subnet's burn-adjusted TAO share,
-compare the daily value directed to the subnet with the alpha value earned by
-miners, and see when the root-proportion alpha injection cap binds.
+system under **Bittensor Release 505+** (live on Finney mainnet since `v506` /
+currently `v507`). Explore EMA-driven TAO emission shares, how UID 0 miner burn
+and eTAO emission weight splits reduce miner liquidation without cutting TAO
+share (contrasted with `pre-v505`), and when the root-proportion alpha injection
+cap binds.
 
 ![alt text](image.png)
 
 ## One model, both sides of the subnet
 
-- **Subnet owners** can test how burn strategy changes TAO allocation, net
-  subnet value, and capped alpha injection across the full network.
-- **Miners** can see how burn affects miner-side alpha value and why changes to
-  one subnet alter every enabled subnet's share.
+- **Subnet owners** can test how miner burn, eTAO emission weights (with the
+  `pre-v505` 33% miner floor and 33% burn+recycle cap lifted), outgoing Gamma
+  emission, and hypothetical TAO emission jumps affect net chain-buy pressure
+  and capped alpha injection.
+- **Miners** can see how UID 0 burn and emission-weight splits affect miner-side
+  alpha value while EMA demand and the rank-48 Hill gate govern TAO allocation.
 - **Both** can compare scenarios with the same assumptions, live inputs, and
   formulas instead of reasoning from separate headline metrics.
 
 The net difference is deliberately subnet-first:
 
 ```text
-subnet net value = TAO injection value − miner alpha value after burn
+net chain-buy pressure = gross chain-buy TAO − miner alpha liquidation − outgoing Gamma sell
 ```
 
-A positive result means TAO injection value is greater; a negative result means
-miner alpha value is greater. The individual values remain visible beside the
-net result so both audiences can understand the trade-off.
+A positive result means chain buybacks exceed modeled sell pressure; a negative
+result means modeled sell pressure exceeds chain buybacks. Individual flows
+remain visible beside the net result so both audiences can understand the
+trade-off.
 
 The app includes:
 
-- two rotatable and zoomable 3D canvas surfaces;
-- bidirectionally linked miner-burn and TAO-emission controls;
+- two rotatable and zoomable 3D canvas surfaces (showing both the solid `v505`
+  EMA-fixed TAO path and dashed `pre-v505` burn-cut reference path);
+- decoupled miner-burn (UID 0) and EMA-driven TAO-emission controls, with an
+  opt-in **Model hypothetical TAO emission jump** checkbox (TAO emission slider
+  grayed out/locked by default);
+- editable eTAO emission weight splits (`0%` miner floor and unrestricted
+  burn/recycle under `v505`), Root Prop Maturity projections, and Conviction
+  Locks takeover analysis;
 - a bundled fallback plus a live, same-request TaoStats snapshot;
 - subnet selection and cap diagnostics;
 - a lower-left TaoStats loader that keeps the key in memory only.
@@ -69,7 +80,7 @@ This builds the production worker and checks the rendered dashboard.
 ## Project map
 
 - `app/page.tsx` — dashboard UI and canvas rendering
-- `app/emission-model.ts` — burn, normalization, gate, and inverse-share model
+- `app/emission-model.ts` — v505 EMA share, Hill gate, emission-weight bounds, maturity, and conviction math
 - `app/emission-data.ts` — bundled offline fallback
 - `app/taostats-snapshot.ts` — live response normalization and gate derivation
 - `app/api/taostats/snapshot/route.ts` — stateless live-data proxy

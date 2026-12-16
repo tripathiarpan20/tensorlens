@@ -3,8 +3,9 @@
 ## Project purpose
 
 Tensor Lens is a single-page Bittensor emissions modelling dashboard. Preserve
-the relationship between miner burn, burn-adjusted TAO share, the Hill emission
-gate, daily USD value, and the root-proportion alpha injection cap.
+the relationship between EMA-driven TAO share, miner burn (miner liquidation),
+the Hill emission gate, daily USD value, and the root-proportion alpha injection
+cap under Bittensor Release 505.
 
 ## Local workflow
 
@@ -36,10 +37,19 @@ gate, daily USD value, and the root-proportion alpha injection cap.
 
 ## Model invariants
 
-- TAO emission share is dependent on miner burn; keep the two scenario controls
-  bidirectionally linked.
-- Maintain the documented normalization order: EMA demand share, miner-burn
-  scaling, Hill gate, then enabled-subnet redistribution.
+- Under Bittensor Release 505 (live on Finney mainnet since `v506`, unchanged
+  in `v507`), `MinerBurned` (UID 0 / owner-hotkey burn) no longer scales
+  inter-subnet TAO emission shares (pre-v505 it scaled demand by
+  `1 - MinerBurned`). Keep Miner burn and TAO emission decoupled: miner burn
+  reduces miner alpha liquidation only, while the TAO emission slider stays
+  grayed out / locked to the EMA-driven share by default and unlocks only when
+  the user checks `Model hypothetical TAO emission jump`.
+- Maintain the documented Release 505 normalization order: EMA demand share,
+  Hill gate, then enabled-subnet redistribution (no `(1 - MinerBurned)` step).
+- Release 505 lifted the pre-v505 33% minimum miner emission floor and 33%
+  combined burn+recycle cap; owner (`<= 33%`, `>= 18%` leased), validator
+  (`<= 50%` and strictly `> root_baseline_share`), gamma (`<= 10%` per target),
+  and sum-to-1 rules remain enforced.
 - Build a live scenario from the same request's subnet metrics, pool,
   deregistration/moving-price, TAO-price, and optional hyperparameter feeds
   on `https://api.taostats.io/v1/*` (staying within the 5 req/min free-tier

@@ -27,6 +27,7 @@ import {
   calculateEmissionRouting,
   calculateEmissionSplitBreakdown,
   calculateGammaEmissionSell,
+  calculateLegacyPre505TaoShare,
   calculateMinerLiquidation,
   calculateSubnetGatePassThrough,
   calculateTaoShare,
@@ -49,7 +50,7 @@ import {
   resolveMinerShare,
   resolveSubnetEmissionWeights,
   setEmissionWeightSlot,
-  solveBurnForShare,
+  solveEmaForTaoShare,
   TAOSTATS_FREE_TIER_LIMIT,
   TAOSTATS_RATE_LIMIT_WINDOW_MS,
   validateEmissionWeights,
@@ -634,6 +635,7 @@ function IsometricSurface({
   subnet,
   burn,
   share,
+  derivedShare,
   maxShare,
 }: {
   mode: SurfaceMode;
@@ -643,6 +645,7 @@ function IsometricSurface({
   subnet: SubnetPoint;
   burn: number;
   share: number;
+  derivedShare: number;
   maxShare: number;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -845,14 +848,39 @@ function IsometricSurface({
     ctx.lineWidth = 1.2;
     for (const edge of edgePoints) drawLine(edge);
 
+    // Dashed reference curve: pre-v505 behavior where MinerBurned cut TAO share to 0% at 100% burn.
+    ctx.save();
     ctx.beginPath();
     for (let i = 0; i <= 80; i++) {
       const pathBurn = i / 80;
-      const pathShare = calculateTaoShare(subnets, gateBar, gateExponent, subnet.netuid, pathBurn);
-      const pathValue = surfaceValue(mode, subnet, pathBurn, pathShare);
+      const legacyShare = Math.min(
+        maxShare,
+        calculateLegacyPre505TaoShare(subnets, gateBar, gateExponent, subnet.netuid, pathBurn),
+      );
+      const legacyValue = surfaceValue(mode, subnet, pathBurn, legacyShare);
       const point = project(
         pathBurn,
-        maxShare ? pathShare / maxShare : 0,
+        maxShare ? legacyShare / maxShare : 0,
+        normalizedHeight(legacyValue) + 0.012,
+      );
+      if (i === 0) ctx.moveTo(point.x, point.y);
+      else ctx.lineTo(point.x, point.y);
+    }
+    ctx.setLineDash([5, 5]);
+    ctx.strokeStyle = "rgba(255, 255, 255, .42)";
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.restore();
+
+    // Solid glowing path: v505 EMA-fixed TAO share across 0% -> 100% miner burn (burn-independent).
+    const clampedDerivedShare = Math.min(maxShare, Math.max(0, derivedShare));
+    ctx.beginPath();
+    for (let i = 0; i <= 80; i++) {
+      const pathBurn = i / 80;
+      const pathValue = surfaceValue(mode, subnet, pathBurn, clampedDerivedShare);
+      const point = project(
+        pathBurn,
+        maxShare ? clampedDerivedShare / maxShare : 0,
         normalizedHeight(pathValue) + 0.015,
       );
       if (i === 0) ctx.moveTo(point.x, point.y);
@@ -865,10 +893,11 @@ function IsometricSurface({
     ctx.stroke();
     ctx.shadowBlur = 0;
 
-    const markerValue = surfaceValue(mode, subnet, burn, share);
+    const clampedShare = Math.min(maxShare, Math.max(0, share));
+    const markerValue = surfaceValue(mode, subnet, burn, clampedShare);
     const marker = project(
       burn,
-      maxShare ? share / maxShare : 0,
+      maxShare ? clampedShare / maxShare : 0,
       normalizedHeight(markerValue) + 0.022,
     );
     ctx.beginPath();
@@ -909,7 +938,7 @@ function IsometricSurface({
       "#ffffff",
       -1,
     );
-  }, [burn, gateBar, gateExponent, maxShare, mode, share, sizeTick, subnet, subnets, view]);
+  }, [burn, derivedShare, gateBar, gateExponent, maxShare, mode, share, sizeTick, subnet, subnets, view]);
 
   const resetView = () => setView({ yaw: -Math.PI / 4, pitch: 0.9, zoom: 1, panX: 0, panY: 0 });
 
@@ -975,7 +1004,8 @@ function IsometricSurface({
       </canvas>
       <button className="view-reset" type="button" onClick={resetView}>Reset view</button>
       <div className="graph-legend">
-        <span className="legend-path" /> Feasible burn → emission path
+        <span className="legend-path" /> v505 EMA-fixed TAO path
+        <span className="legend-path-legacy" /> pre-v505 burn-cut path
         <span className="legend-point" /> Current scenario
       </div>
       <div className={`value-key ${mode}`} aria-hidden="true">
@@ -1160,7 +1190,7 @@ export default function Home() {
     [alphaPriceRanks, disabledSubnets, subnetSort],
   );
   const availableGateRanks = Math.max(1, modelSubnets.filter(
-    (subnet) => subnet.emaPrice > 0 && subnet.minerBurned < 1,
+    (subnet) => subnet.emaPrice > 0,
   ).length);
   const defaultGateRank = snapshot?.gateRank ?? FALLBACK_GATE_RANK;
   const effectiveGateRank = gateRank === 0 ? 0 : Math.min(gateRank, availableGateRanks);
@@ -1195,6 +1225,12 @@ export default function Home() {
   const isSelectedDisabled = isSubnetEmissionsDisabled(referenceSubnet);
   const emissionsCurrentlyOff = isSelectedDisabled && !simulateEnabled;
   const [burnPercent, setBurnPercent] = useState(referenceSubnet.minerBurned * 100);
+  const [taoShareScenarioEnabled, setTaoShareScenarioEnabled] = useState(false);
+  const [taoShareOverride, setTaoShareOverride] = useState<number | null>(null);
+  const clearTaoShareScenario = useCallback(() => {
+    setTaoShareScenarioEnabled(false);
+    setTaoShareOverride(null);
+  }, []);
   const [priceEnabled, setPriceEnabled] = useState(false);
   const [targetPriceInput, setTargetPriceInput] = useState("");
   const [targetRankDraft, setTargetRankDraft] = useState<string | null>(null);
@@ -1282,15 +1318,17 @@ export default function Home() {
     () => validateEmissionWeights(activeWeights, selectedSubnet.rootProportion, leasedSubnet),
     [activeWeights, leasedSubnet, selectedSubnet.rootProportion],
   );
-  const resetPriceScenario = () => {
+  const resetPriceScenario = useCallback(() => {
     setPriceEnabled(false);
     setTargetPriceInput("");
     setTargetRankDraft(null);
     setEmaMode("scale");
-  };
+    clearTaoShareScenario();
+  }, [clearTaoShareScenario]);
   const togglePriceScenario = (enabled: boolean) => {
     setPriceEnabled(enabled);
     setTargetRankDraft(null);
+    clearTaoShareScenario();
     if (enabled) {
       if (!validTargetPrice) {
         const seedPrice = referenceSubnet.spotPrice > 0 ? referenceSubnet.spotPrice : 0.01;
@@ -1307,6 +1345,7 @@ export default function Home() {
     const formatted = String(Number(price.toPrecision(4)));
     setTargetPriceInput(formatted);
     setTargetRankDraft(null);
+    clearTaoShareScenario();
     if (!priceEnabled) {
       setPriceEnabled(true);
       const hasLaggingOrZeroEma = referenceSubnet.emaPrice <= 0
@@ -1319,6 +1358,7 @@ export default function Home() {
     if (!match) return;
     setTargetPriceInput(String(Number(match.spotPrice.toPrecision(6))));
     if (!preserveDraft) setTargetRankDraft(null);
+    clearTaoShareScenario();
     if (!priceEnabled) {
       setPriceEnabled(true);
       const hasLaggingOrZeroEma = referenceSubnet.emaPrice <= 0
@@ -1392,20 +1432,32 @@ export default function Home() {
   const [copiedAddress, setCopiedAddress] = useState<string | null>(null);
 
   const burn = burnPercent / 100;
-  const taoShare = calculateTaoShare(scenarioSubnets, gateBar, gateExponent, selectedSubnet.netuid, burn);
+  const derivedTaoShare = calculateTaoShare(scenarioSubnets, gateBar, gateExponent, selectedSubnet.netuid);
+  const taoShare = emissionsCurrentlyOff
+    ? 0
+    : taoShareScenarioEnabled && taoShareOverride !== null
+      ? Math.min(1, Math.max(0, taoShareOverride))
+      : derivedTaoShare;
+  const hasTaoShareOverride = !emissionsCurrentlyOff
+    && taoShareScenarioEnabled
+    && taoShareOverride !== null
+    && Math.abs(taoShare - derivedTaoShare) > 1e-6;
+  const impliedOverrideEma = useMemo(
+    () => hasTaoShareOverride
+      ? solveEmaForTaoShare(scenarioSubnets, gateBar, gateExponent, selectedSubnet.netuid, taoShare)
+      : null,
+    [gateBar, gateExponent, hasTaoShareOverride, scenarioSubnets, selectedSubnet.netuid, taoShare],
+  );
   const referenceTaoShare = calculateTaoShare(
     referenceSimulation.subnets,
     gateBar,
     gateExponent,
     referenceSubnet.netuid,
-    burn,
   );
   const referenceTaoPerDay = referenceTaoShare * BLOCK_EMISSION_TAO * BLOCKS_PER_DAY;
-  const maxShare = Math.max(
-    calculateTaoShare(scenarioSubnets, gateBar, gateExponent, selectedSubnet.netuid, 0),
-    0.0001,
-  );
+  const maxShare = Math.min(1, Math.max(derivedTaoShare * 2, taoShare * 1.15, 0.01));
   const sharePercent = taoShare * 100;
+  const derivedSharePercent = derivedTaoShare * 100;
   const maxSharePercent = maxShare * 100;
   const alphaRate = alphaEmissionRate(selectedSubnet.totalAlpha);
   const minerShare = resolveMinerShare(selectedSubnet.minerShare, MINER_FRACTION);
@@ -1757,13 +1809,22 @@ export default function Home() {
     }
   };
 
-  const resetScenario = () => setBurnPercent(selectedSubnet.minerBurned * 100);
+  const resetScenario = () => {
+    setBurnPercent(selectedSubnet.minerBurned * 100);
+    clearTaoShareScenario();
+  };
+  const toggleTaoShareScenario = (enabled: boolean) => {
+    if (emissionsCurrentlyOff) return;
+    setTaoShareScenarioEnabled(enabled);
+    setTaoShareOverride(enabled ? derivedTaoShare : null);
+  };
   const selectSubnet = (nextNetuid: number) => {
     const nextSubnet = allSubnets.find((subnet) => subnet.netuid === nextNetuid);
     if (!nextSubnet) return;
     resetPriceScenario();
     resetSplitScenario(nextSubnet);
     setSimulateEnabled(false);
+    clearTaoShareScenario();
     setMaturityRecycleOverride(null);
     setMaturityScrubIndex(null);
     setExpandedHotkeys({});
@@ -1785,10 +1846,8 @@ export default function Home() {
     }
   };
   const setSharePercent = (value: number) => {
-    if (emissionsCurrentlyOff) return;
-    setBurnPercent(
-      solveBurnForShare(scenarioSubnets, gateBar, gateExponent, selectedSubnet.netuid, value / 100) * 100,
-    );
+    if (emissionsCurrentlyOff || !taoShareScenarioEnabled) return;
+    setTaoShareOverride(Math.min(1, Math.max(0, value / 100)));
   };
   const loadLiveSnapshot = useCallback(async (options?: { bypassCooldown?: boolean }) => {
     const trimmedKey = apiKey.trim();
@@ -1833,6 +1892,7 @@ export default function Home() {
       }
       resetPriceScenario();
       setSimulateEnabled(false);
+      clearTaoShareScenario();
       setMaturityRecycleOverride(null);
       setMaturityScrubIndex(null);
       setConvictionCache({});
@@ -1858,7 +1918,7 @@ export default function Home() {
           : "Key rejected, data incomplete, or TaoStats unreachable.",
       );
     }
-  }, [apiKey, recordApiCalls, resetSplitScenario, scheduleConvictionFetch, selectedNetuid]);
+  }, [apiKey, clearTaoShareScenario, recordApiCalls, resetPriceScenario, resetSplitScenario, scheduleConvictionFetch, selectedNetuid]);
 
   // 500ms ticker active only while a TaoStats rate-limit cooldown is counting down.
   useEffect(() => {
@@ -1915,9 +1975,9 @@ export default function Home() {
       </nav>
 
       <header className="hero">
-        <div className="eyebrow">BITTENSOR EMISSIONS LAB / 01</div>
+        <div className="eyebrow">BITTENSOR EMISSIONS LAB / 01 · RELEASE 505</div>
         <h1>See where emission<br /><em>value diverges.</em></h1>
-        <p>Model how miner burn, eTAO splits and outgoing Gamma emission reshape a subnet&apos;s TAO allocation, miner value, capped liquidity injection and chain-buy surplus — using one coherent TaoStats snapshot when connected. Calculations focus on miner emission liquidation and chain-executed Gamma emission sells, excluding other factors such as owner emission allocation and validator emission allocation.</p>
+        <p>Model how EMA-driven TAO shares, miner burn (UID 0), eTAO splits and outgoing Gamma emission reshape a subnet&apos;s TAO allocation, miner value, capped liquidity injection and chain-buy surplus — using one coherent TaoStats snapshot when connected. Reflects Bittensor Release 505 (unlike pre-v505, miner burn no longer cuts TAO share and the 33% miner floor / burn+recycle cap are lifted). Calculations focus on miner emission liquidation and chain-executed Gamma emission sells, excluding other factors such as owner emission allocation and validator emission allocation.</p>
       </header>
 
       <section className="selector-band is-primary-selector" aria-label="Choose a subnet">
@@ -1928,7 +1988,7 @@ export default function Home() {
             {disabledSubnets.length > 0
               ? `, ${disabledSubnets.length} emissions off / for sale`
               : " · connect a TaoStats key to also load live emission-disabled & startup subnets for sale"}
-            ); every burn change renormalizes the complete network.
+            ); under v505, TAO shares come purely from EMA price and the θ gate (pre-v505 also scaled by 1 − MinerBurned).
           </p>
           <div className="subnet-filter-row" role="group" aria-label="Filter and sort subnets">
             <button
@@ -2245,7 +2305,10 @@ export default function Home() {
                 <input
                   type="checkbox"
                   checked={simulateEnabled}
-                  onChange={(event) => setSimulateEnabled(event.target.checked)}
+                  onChange={(event) => {
+                    setSimulateEnabled(event.target.checked);
+                    clearTaoShareScenario();
+                  }}
                 />
                 Preview economics if emissions were enabled on SN{selectedSubnet.netuid}
                 <em className="ownership-tag is-chain">Hypothetical scenario</em>
@@ -2306,6 +2369,7 @@ export default function Home() {
                   value={targetPriceInput}
                   onChange={(event) => {
                     setTargetPriceInput(event.target.value);
+                    clearTaoShareScenario();
                     setTargetRankDraft(null);
                   }}
                   aria-invalid={!validTargetPrice}
@@ -2439,7 +2503,10 @@ export default function Home() {
                   type="button"
                   className={`price-ema-btn ${emaMode === "converge" ? "is-active" : ""}`}
                   aria-pressed={emaMode === "converge"}
-                  onClick={() => setEmaMode("converge")}
+                  onClick={() => {
+                    setEmaMode("converge");
+                    clearTaoShareScenario();
+                  }}
                 >
                   EMA converged (= target, max 1.0 τ)
                 </button>
@@ -2447,7 +2514,10 @@ export default function Home() {
                   type="button"
                   className={`price-ema-btn ${emaMode === "scale" ? "is-active" : ""}`}
                   aria-pressed={emaMode === "scale"}
-                  onClick={() => setEmaMode("scale")}
+                  onClick={() => {
+                    setEmaMode("scale");
+                    clearTaoShareScenario();
+                  }}
                 >
                   Scale EMA proportionally
                 </button>
@@ -2455,7 +2525,10 @@ export default function Home() {
                   type="button"
                   className={`price-ema-btn ${emaMode === "fixed" ? "is-active" : ""}`}
                   aria-pressed={emaMode === "fixed"}
-                  onClick={() => setEmaMode("fixed")}
+                  onClick={() => {
+                    setEmaMode("fixed");
+                    clearTaoShareScenario();
+                  }}
                 >
                   Spot only (EMA fixed)
                 </button>
@@ -2464,7 +2537,7 @@ export default function Home() {
                 {emaMode === "converge"
                   ? "Steady-state EMA assumption: models EMA catching up to your sustained target price (~4-week ramp, protocol-capped at 1.0 τ). Best for young or revenue-backed subnets whose lagging EMA is currently near zero."
                   : emaMode === "scale"
-                    ? "Proportional EMA scaling: multiplies current EMA by target ÷ spot (preserves current EMA/spot lag). Changes network TAO share and the linked burn curve."
+                    ? "Proportional EMA scaling: multiplies current EMA by target ÷ spot (preserves current EMA/spot lag). Updates the v505 EMA-driven TAO emission share directly."
                     : "Spot-only scenario: EMA demand and TAO allocation stay fixed while LP ceiling, buyback crossover, and miner liquidation update immediately to target spot."}
                 {" "}Other subnets, supply, and the loaded rank-{effectiveGateRank} gate midpoint stay fixed.
               </p>
@@ -2489,7 +2562,7 @@ export default function Home() {
                     {effectiveGateRank === 0 ? "100% (off)" : `${(gatePassInfo.gatePassThrough * 100).toFixed(1)}%`}
                   </b>
                   <small>
-                    Modeled EMA {selectedSubnet.emaPrice.toFixed(5)} τ · sᵢ {(gatePassInfo.burnAdjustedShare * 100).toFixed(3)}% vs θ {(gateBar * 100).toFixed(3)}%
+                    Modeled EMA {selectedSubnet.emaPrice.toFixed(5)} τ · dᵢ {(gatePassInfo.demandShare * 100).toFixed(3)}% vs θ {(gateBar * 100).toFixed(3)}%
                   </small>
                 </article>
                 <article>
@@ -2516,7 +2589,10 @@ export default function Home() {
                       <button
                         type="button"
                         className="price-cta-btn is-primary"
-                        onClick={() => setSimulateEnabled(true)}
+                        onClick={() => {
+                          setSimulateEnabled(true);
+                          clearTaoShareScenario();
+                        }}
                       >
                         Enable emissions preview
                       </button>
@@ -3258,7 +3334,7 @@ export default function Home() {
               </b>
               <small>
                 {maturityRegime === "alpha-out-only"
-                  ? "0 τ/d TAO inflow while at 100% burn / disabled"
+                  ? "0 τ/d TAO inflow while below θ / emissions disabled"
                   : emissionsCurrentlyOff
                     ? "Enable preview above to model live TAO cap crossover"
                     : maturityProjection.buybackCrossoverRootProp !== null
@@ -3323,21 +3399,21 @@ export default function Home() {
               <aside className="control-panel maturity-control-panel">
                 <div className="control-title"><span>MATURITY ASSUMPTIONS</span><b>M1</b></div>
 
-                <div className="maturity-control-group maturity-burn-group" aria-label="Linked miner burn and TAO emission scenario">
+                <div className="maturity-control-group maturity-burn-group" aria-label="Independent miner burn and TAO emission scenario">
                   <div className="maturity-control-head">
                     <span className="maturity-control-label">BURN &amp; TAO EMISSION · SYNCED WITH SURFACES</span>
-                    {Math.abs(burnPercent - selectedSubnet.minerBurned * 100) > 0.05 && (
+                    {(Math.abs(burnPercent - selectedSubnet.minerBurned * 100) > 0.05 || taoShareScenarioEnabled) && (
                       <button
                         type="button"
                         className="maturity-inline-reset"
                         onClick={resetScenario}
                       >
-                        Reset burn ({(selectedSubnet.minerBurned * 100).toFixed(1)}%)
+                        Reset ({(selectedSubnet.minerBurned * 100).toFixed(1)}% burn · {derivedSharePercent.toFixed(2)}% τ)
                       </button>
                     )}
                   </div>
                   <Slider
-                    label="Miner burn"
+                    label="Miner burn (UID 0)"
                     value={burnPercent}
                     display={`${burnPercent.toFixed(1)}%`}
                     min={0}
@@ -3347,8 +3423,17 @@ export default function Home() {
                     describedBy="linked-note-maturity"
                     className="maturity-compact-slider"
                   />
+                  <label className={`tao-override-toggle ${emissionsCurrentlyOff ? "is-disabled" : ""}`}>
+                    <input
+                      type="checkbox"
+                      checked={taoShareScenarioEnabled && !emissionsCurrentlyOff}
+                      disabled={emissionsCurrentlyOff}
+                      onChange={(event) => toggleTaoShareScenario(event.target.checked)}
+                    />
+                    Model hypothetical TAO emission jump
+                  </label>
                   <Slider
-                    label="TAO emission"
+                    label={taoShareScenarioEnabled ? "TAO emission (hypothetical)" : "TAO emission (EMA-driven)"}
                     value={sharePercent}
                     display={emissionsCurrentlyOff ? "0.000% (off)" : `${sharePercent.toFixed(3)}%`}
                     min={0}
@@ -3356,7 +3441,7 @@ export default function Home() {
                     step={Math.max(0.001, maxSharePercent / 500)}
                     onChange={setSharePercent}
                     describedBy="linked-note-maturity"
-                    disabled={emissionsCurrentlyOff}
+                    disabled={emissionsCurrentlyOff || !taoShareScenarioEnabled}
                     className="maturity-compact-slider"
                   />
                   <p className="linked-note maturity-linked-note" id="linked-note-maturity">
@@ -3365,7 +3450,11 @@ export default function Home() {
                       ? "TAO emissions are currently disabled on this subnet (0% share). Toggle Preview if emissions were enabled above to explore live routing."
                       : maturityRegime === "alpha-out-only"
                         ? "Synced with Emissions Surfaces. Switch Issuance Regime to Live routing below to apply this TAO share to M1's trajectory."
-                        : `Bidirectionally linked & synced with Emissions Surfaces (${compactTao(totalTaoPerDay)}/d TAO · ${compactTao(minerLiquidationTaoPerDay)}/d miner sell).`}
+                        : taoShareScenarioEnabled
+                          ? hasTaoShareOverride
+                            ? `Hypothetical TAO jump active: ${sharePercent.toFixed(3)}% vs ${derivedSharePercent.toFixed(3)}% EMA-derived${impliedOverrideEma ? ` (implies ~${impliedOverrideEma.emaPrice.toFixed(4)} τ EMA${impliedOverrideEma.cappedByProtocol ? ", above 1.0 τ cap" : ""})` : ""}. Miner burn affects miner sell only (${compactTao(totalTaoPerDay)}/d TAO · ${compactTao(minerLiquidationTaoPerDay)}/d miner sell).`
+                            : `Hypothetical TAO emission unlocked — slide to test a TAO share jump above or below ${derivedSharePercent.toFixed(3)}% EMA-derived.`
+                          : `Decoupled (v505; pre-v505 linked burn → TAO): miner burn cuts miner sell only; TAO emission stays locked to EMA + θ unless hypothetical jump is enabled (${compactTao(totalTaoPerDay)}/d TAO · ${compactTao(minerLiquidationTaoPerDay)}/d miner sell).`}
                   </p>
                 </div>
 
@@ -3439,10 +3528,10 @@ export default function Home() {
                   </div>
                   <p className="maturity-regime-note" role="status">
                     {maturityRegime === "active"
-                      ? `Live routing (α_out + live α_in): uses SN${selectedSubnet.netuid}'s ${priceEnabled && validTargetPrice ? `scenario ${sharePercent.toFixed(2)}% TAO share (${burnPercent.toFixed(1)}% burn) at ${selectedSubnet.spotPrice.toFixed(4)} τ/α (${emaModeLabel})` : `current ${sharePercent.toFixed(2)}% TAO share (${burnPercent.toFixed(1)}% burn) & spot price`} (${alphaBeforeCap.toFixed(3)} α/blk target vs ${alphaCap.toFixed(3)} α/blk cap${capped ? " — cap binding, already at max speed" : " — below cap"}).`
+                      ? `Live routing (α_out + live α_in): uses SN${selectedSubnet.netuid}'s ${hasTaoShareOverride ? `hypothetical ${sharePercent.toFixed(2)}% TAO share override (${burnPercent.toFixed(1)}% burn)` : priceEnabled && validTargetPrice ? `scenario ${sharePercent.toFixed(2)}% TAO share (${burnPercent.toFixed(1)}% burn) at ${selectedSubnet.spotPrice.toFixed(4)} τ/α (${emaModeLabel})` : `current ${sharePercent.toFixed(2)}% TAO share (${burnPercent.toFixed(1)}% burn) & spot price`} (${alphaBeforeCap.toFixed(3)} α/blk target vs ${alphaCap.toFixed(3)} α/blk cap${capped ? " — cap binding, already at max speed" : " — below cap"}).`
                       : maturityRegime === "max-cap"
                         ? "Max cap (protocol speed limit): assumes TAO inflow saturates the LP cap every block (α_in = root_prop × α_rate, up to ~2 α/blk early). No owner action can mature root_prop faster than this."
-                        : "α_out only (0% TAO emission): zero pool injection (α_in = 0). Corresponds to an owner setting MinerBurned → 100% (driving TAO emissions to 0%), sitting far below the θ gate, or having emissions disabled — only α_out (1 α/blk × (1 − recycle)) grows alpha_issuance."}
+                        : "α_out only (0% TAO emission): zero pool injection (α_in = 0). Corresponds to sitting far below the θ gate or having emissions disabled — only α_out (1 α/blk × (1 − recycle)) grows alpha_issuance. (Pre-v505, 100% MinerBurned also drove TAO to 0%; under v505, burn no longer cuts TAO share.)"}
                   </p>
                 </div>
 
@@ -3452,15 +3541,18 @@ export default function Home() {
                   <input
                     type="range"
                     min={0}
-                    max={33}
+                    max={Math.max(33, Number((splitBounds.recycle.combinedMax * 100).toFixed(1)))}
                     step={0.5}
-                    value={Number((effectiveMaturityRecycle * 100).toFixed(1))}
+                    value={Math.min(
+                      Math.max(33, Number((splitBounds.recycle.combinedMax * 100).toFixed(1))),
+                      Number((effectiveMaturityRecycle * 100).toFixed(1)),
+                    )}
                     onChange={(event) => setMaturityRecycleOverride(Number(event.target.value))}
                   />
                   <span className="range-min">0% (fastest decay)</span>
-                  <span className="range-max">33% cap</span>
+                  <span className="range-max">{Math.max(33, Number((splitBounds.recycle.combinedMax * 100).toFixed(1)))}% max (v505)</span>
                 </label>
-                <p className="maturity-field-hint">Recycled α is removed from alpha_issuance (slows maturity); burned α stays counted in alpha_issuance.</p>
+                <p className="maturity-field-hint">Recycled α is removed from alpha_issuance (slows maturity); burned α stays counted in alpha_issuance. Release 505 lifted the pre-v505 33% burn+recycle cap.</p>
 
                 <label className="range-label maturity-compact-slider">
                   <span>Global root TAO / weight (x)</span>
@@ -3594,10 +3686,10 @@ export default function Home() {
 
               <article>
                 <span>03 · WHAT AN OWNER ACTUALLY CONTROLS</span>
-                <strong>Minimize drag: 0% burn · 0% recycle · stay above θ</strong>
+                <strong>Minimize drag: 0% recycle · stay above θ</strong>
                 <ul>
-                  <li><strong>Avoid 100% miner burn (<code>α_out only</code>):</strong> burning miner incentive cuts <code>τ_in</code> → cuts <code>α_in</code> to 0, slowing maturity to 1.0 α/block.</li>
-                  <li><strong>Keep <code>recycle</code> at 0% (prefer <code>burn</code>):</strong> burned α stays in <code>α_issuance</code>; a 33% recycle slot stretches maturity by ~49%.</li>
+                  <li><strong>UID 0 miner burn no longer slows maturity (v505):</strong> unlike pre-v505, burning miner incentive on UID 0 no longer cuts <code>τ_in</code> or <code>α_in</code> — and owners can also set the <code>miner</code> slot down to 0% (pre-v505 floor was 33%).</li>
+                  <li><strong>Keep <code>recycle</code> at 0% (prefer <code>burn</code>):</strong> burned α stays in <code>α_issuance</code>; with the pre-v505 33% burn+recycle cap lifted, heavy <code>recycle</code> slows <code>root_prop</code> decay sharply.</li>
                   <li><strong>Clear the rank-{effectiveGateRank} θ gate:</strong> the only indirect way demand/buybacks raise <code>α_in</code>, hard-capped at <code>Max cap</code>.</li>
                 </ul>
               </article>
@@ -3698,14 +3790,17 @@ export default function Home() {
         <div>
           <span>NETWORK THETA GATE · VISUALIZATION <em className="ownership-tag is-chain">Chain-controlled</em></span>
           <p id="gate-description">Applies to every subnet and both emission surfaces. The midpoint stays fixed as scenario sliders move.</p>
-          <p role="status">{effectiveGateRank === 0 ? "Gate off · burn-adjusted demand is redistributed without Hill gating."
-            : `Rank ${effectiveGateRank} midpoint · θ ${(gateBar * 100).toFixed(3)}% of burn-adjusted demand.`}</p>
+          <p role="status">{effectiveGateRank === 0 ? "Gate off · EMA demand is redistributed without Hill gating."
+            : `Rank ${effectiveGateRank} midpoint · θ ${(gateBar * 100).toFixed(3)}% of EMA demand (v505; pre-v505 used burn-adjusted demand).`}</p>
           <p>Controlled by the chain (governance/root) — subnet owners cannot change the theta gate. Changing rank here is purely for visualisation (Finney currently runs rank {defaultGateRank}, compiled default 32).</p>
         </div>
         <label>
           <span className="sr-only">Theta gate rank</span>
           <select value={effectiveGateRank} aria-describedby="gate-description"
-            onChange={(event) => setGateRank(Number(event.target.value))}>
+            onChange={(event) => {
+              setGateRank(Number(event.target.value));
+              clearTaoShareScenario();
+            }}>
             <option value={0}>Gate off</option>
             {Array.from({ length: availableGateRanks }, (_, index) => index + 1).map((rank) => (
               <option value={rank} key={rank}>Rank {rank}{rank === defaultGateRank ? " · Finney default" : ""}</option>
@@ -3738,7 +3833,7 @@ export default function Home() {
             {activeWeights.gamma > 0.0005 && ` · Gamma ${(activeWeights.gamma * 100).toFixed(1)}%`}
           </span>
         </div>
-        <p>Directly settable by the subnet owner on-chain (within Bittensor&apos;s eTAO caps, adjustable every 360 blocks since v494) away from the historical 18 / 41 / 41 alpha split. Outgoing Gamma emission is auto-sold by the chain on this subnet&apos;s AMM at epoch to buy &amp; burn target-subnet alpha. Lock any slot(s) to hold them fixed while dialing paired values. Changing emission weights updates miner liquidation, Gamma auto-sells, and net chain-buy pressure (section 01) without changing current-block pool TAO or price-neutral LP (section 02).</p>
+        <p>Directly settable by the subnet owner on-chain (adjustable every 360 blocks since v494) away from the historical 18 / 41 / 41 alpha split. Release 505 lifted the pre-v505 33% miner floor and 33% combined burn+recycle cap, so non-mining teams can route miner emission down to 0% while owner (≤ 33%) and validator (≤ 50%, &gt; root baseline) bounds stay enforced. Outgoing Gamma emission is auto-sold by the chain on this subnet&apos;s AMM at epoch to buy &amp; burn target-subnet alpha. Lock any slot(s) to hold them fixed while dialing paired values.</p>
 
         <div
           className="split-bar"
@@ -3767,8 +3862,8 @@ export default function Home() {
             <div className="split-presets" role="group" aria-label="Emission split presets">
               <button type="button" className="price-reset" onClick={() => applySplitPreset("reference")}>Reference split</button>
               <button type="button" className="price-reset" onClick={() => applySplitPreset("historical")}>Historical 18 / 41 / 41</button>
-              <button type="button" className="price-reset" onClick={() => applySplitPreset("min-miner")}>Min miner (33% floor)</button>
-              <button type="button" className="price-reset" onClick={() => applySplitPreset("max-burn")}>Max burn (33% cap)</button>
+              <button type="button" className="price-reset" onClick={() => applySplitPreset("min-miner")}>0% miner (v505)</button>
+              <button type="button" className="price-reset" onClick={() => applySplitPreset("max-burn")}>Max burn (v505)</button>
               <button type="button" className="price-reset" onClick={() => applySplitPreset("gamma-10")}>10% Gamma</button>
               {lockedSlots.length > 0 && (
                 <button type="button" className="price-reset" onClick={() => setLockedSlots([])}>Unlock all ({lockedSlots.length})</button>
@@ -3790,7 +3885,7 @@ export default function Home() {
               valuePercent={activeWeights.miner * 100}
               minPercent={Number((splitBounds.miner.min * 100).toFixed(1))}
               maxPercent={Number((splitBounds.miner.max * 100).toFixed(1))}
-              ruleText={`Chain rule: ≥ 33.0% floor · max ${(splitBounds.miner.max * 100).toFixed(1)}% here`}
+              ruleText={`v505: 0.0%–${(splitBounds.miner.max * 100).toFixed(1)}% (pre-v505 33% floor lifted)`}
               locked={lockedSlots.includes("miner")}
               onToggleLock={() => toggleSlotLock("miner")}
               onChange={(percent) => updateSplitSlot("miner", percent)}
@@ -3823,7 +3918,7 @@ export default function Home() {
               valuePercent={activeWeights.burn * 100}
               minPercent={0}
               maxPercent={Number((splitBounds.burn.combinedMax * 100).toFixed(1))}
-              ruleText={`Combined burn + recycle ≤ ${(splitBounds.burn.combinedMax * 100).toFixed(1)}% cap · destroyed (stays in alpha issuance)`}
+              ruleText={`v505: up to ${(splitBounds.burn.combinedMax * 100).toFixed(1)}% (pre-v505 33% cap lifted) · destroyed (stays in alpha issuance)`}
               locked={lockedSlots.includes("burn")}
               onToggleLock={() => toggleSlotLock("burn")}
               onChange={(percent) => updateSplitSlot("burn", percent)}
@@ -3834,7 +3929,7 @@ export default function Home() {
               valuePercent={activeWeights.recycle * 100}
               minPercent={0}
               maxPercent={Number((splitBounds.recycle.combinedMax * 100).toFixed(1))}
-              ruleText={`Combined burn + recycle ≤ ${(splitBounds.recycle.combinedMax * 100).toFixed(1)}% cap · removed from alpha issuance (slows halving)`}
+              ruleText={`v505: up to ${(splitBounds.recycle.combinedMax * 100).toFixed(1)}% (pre-v505 33% cap lifted) · removed from alpha issuance (slows halving)`}
               locked={lockedSlots.includes("recycle")}
               onToggleLock={() => toggleSlotLock("recycle")}
               onChange={(percent) => updateSplitSlot("recycle", percent)}
@@ -3855,14 +3950,14 @@ export default function Home() {
           </div>
 
           <p className="split-burn-note">
-            Tip: click <strong>Lock</strong> on one or more slots (or type exact percentages) to trade off specific pairs without other slots drifting. Neither Alpha burn, Alpha recycle, nor Gamma changes current-block price-neutral LP (<code>tao_in</code> / <code>α_in</code>) or TAO emission share (<code>1 − MinerBurned</code>). Over time, <code>recycle</code> slows <code>alpha_issuance</code> growth, while <code>burn</code> and <code>gamma</code> stay counted in <code>alpha_issuance</code> — and outgoing <code>gamma</code> is automatically sold on this subnet&apos;s AMM at epoch to buy &amp; burn target-subnet alpha.
+            Tip: click <strong>Lock</strong> on one or more slots (or type exact percentages) to trade off specific pairs without other slots drifting. Under Release 505, neither UID 0 miner burn nor the eTAO burn, recycle, or Gamma slots cut current-block price-neutral LP (<code>tao_in</code> / <code>α_in</code>) or TAO emission share (pre-v505, <code>1 − MinerBurned</code> scaled TAO shares). Over time, <code>recycle</code> slows <code>alpha_issuance</code> growth, while <code>burn</code> and <code>gamma</code> stay counted in <code>alpha_issuance</code> — and outgoing <code>gamma</code> is automatically sold on this subnet&apos;s AMM at epoch to buy &amp; burn target-subnet alpha.
           </p>
 
           <div className={`split-status ${splitValidation.valid ? "is-valid" : "is-invalid"}`} role="status">
-            <strong>{splitValidation.valid ? "CHAIN-VALID V1 SPLIT" : "CHAIN CAP VIOLATION"}</strong>
+            <strong>{splitValidation.valid ? "CHAIN-VALID V505 SPLIT" : "CHAIN CAP VIOLATION"}</strong>
             <span>
               {splitValidation.valid
-                ? `Sum ${(splitValidation.sum * 100).toFixed(1)}% · Burn+Recycle ${((activeWeights.burn + activeWeights.recycle) * 100).toFixed(1)}% / 33.0% cap${activeWeights.gamma > 0.0005 ? ` · Gamma ${(activeWeights.gamma * 100).toFixed(1)}% (${splitValidation.minGammaTargets > 1 ? `≥ ${splitValidation.minGammaTargets} targets` : "≤ 10% single-target cap"})` : ""} · Root baseline r = ${(splitValidation.rootBaselineShare * 100).toFixed(2)}%`
+                ? `Sum ${(splitValidation.sum * 100).toFixed(1)}% · Burn+Recycle ${((activeWeights.burn + activeWeights.recycle) * 100).toFixed(1)}% (pre-v505 33% cap lifted) · Miner ${(activeWeights.miner * 100).toFixed(1)}% (pre-v505 33% floor lifted)${activeWeights.gamma > 0.0005 ? ` · Gamma ${(activeWeights.gamma * 100).toFixed(1)}% (${splitValidation.minGammaTargets > 1 ? `≥ ${splitValidation.minGammaTargets} targets` : "≤ 10% single-target cap"})` : ""} · Root baseline r = ${(splitValidation.rootBaselineShare * 100).toFixed(2)}%`
                 : splitValidation.errors.join(" ")}
             </span>
           </div>
@@ -3936,12 +4031,13 @@ export default function Home() {
             subnet={selectedSubnet}
             burn={burn}
             share={taoShare}
+            derivedShare={derivedTaoShare}
             maxShare={maxShare}
           />
           <aside className="control-panel buyback-panel">
             <div className="control-title"><span>EMISSION ROUTING</span><b>01</b></div>
             <Slider
-              label="Miner burn"
+              label="Miner burn (UID 0)"
               value={burnPercent}
               display={`${burnPercent.toFixed(1)}%`}
               min={0}
@@ -3950,8 +4046,17 @@ export default function Home() {
               onChange={setBurnPercent}
               describedBy="linked-note-pressure"
             />
+            <label className={`tao-override-toggle ${emissionsCurrentlyOff ? "is-disabled" : ""}`}>
+              <input
+                type="checkbox"
+                checked={taoShareScenarioEnabled && !emissionsCurrentlyOff}
+                disabled={emissionsCurrentlyOff}
+                onChange={(event) => toggleTaoShareScenario(event.target.checked)}
+              />
+              Model hypothetical TAO emission jump
+            </label>
             <Slider
-              label="TAO emission"
+              label={taoShareScenarioEnabled ? "TAO emission (hypothetical)" : "TAO emission (EMA-driven)"}
               value={sharePercent}
               display={emissionsCurrentlyOff ? "0.000% (off)" : `${sharePercent.toFixed(3)}%`}
               min={0}
@@ -3959,11 +4064,15 @@ export default function Home() {
               step={Math.max(0.001, maxSharePercent / 500)}
               onChange={setSharePercent}
               describedBy="linked-note-pressure"
-              disabled={emissionsCurrentlyOff}
+              disabled={emissionsCurrentlyOff || !taoShareScenarioEnabled}
             />
             <p className="linked-note" id="linked-note-pressure"><i /> {emissionsCurrentlyOff
               ? "TAO emissions are currently disabled on this subnet (0% share). Toggle Preview if emissions were enabled above to explore live routing."
-              : "Bidirectionally linked. Moving TAO emission solves for the miner-burn value that produces it."}</p>
+              : taoShareScenarioEnabled
+                ? hasTaoShareOverride
+                  ? `Hypothetical TAO jump active: ${sharePercent.toFixed(3)}% vs ${derivedSharePercent.toFixed(3)}% EMA-derived${impliedOverrideEma ? ` (implies ~${impliedOverrideEma.emaPrice.toFixed(4)} τ EMA${impliedOverrideEma.cappedByProtocol ? ", above 1.0 τ EMA cap" : ""})` : ""}. Miner burn cuts miner liquidation only (pre-v505 it cut TAO share).`
+                  : `Hypothetical TAO emission unlocked — slide to test a TAO emission jump above or below the current ${derivedSharePercent.toFixed(3)}% EMA-derived share.`
+                : `Decoupled (v505): miner burn cuts miner liquidation only — unlike pre-v505, burning on UID 0 no longer cuts TAO share. TAO emission stays locked to ${derivedSharePercent.toFixed(3)}% (EMA + θ); check above to model a hypothetical TAO jump.`}</p>
             <div className="alpha-result chain-buy-result">
               <span>NET CHAIN-BUY PRESSURE / DAY</span>
               <div className={`chain-buy-result-values ${netBuyTaoPerDay >= 0 ? "positive" : "negative"}`}>
@@ -4000,7 +4109,7 @@ export default function Home() {
               <div><span>TAO / BLOCK</span><b>{taoPerBlock.toFixed(5)} τ</b></div>
               <div><span>{priceEnabled && validTargetPrice && emaMode !== "fixed" ? "SCENARIO EMA PRICE" : "EMA PRICE"}</span><b>{selectedSubnet.emaPrice.toFixed(6)}</b></div>
             </div>
-            <button className="reset-scenario" type="button" onClick={resetScenario}>Reset to reference burn ↗</button>
+            <button className="reset-scenario" type="button" onClick={resetScenario}>Reset burn &amp; TAO share ↗</button>
             <p className="cap-note">The LP portion is paired with newly minted α_in. Net pressure subtracts 100% liquidation of post-burn miner alpha ({(minerShare * 100).toFixed(1)}% miner slot){gammaShare > 0 ? ` plus chain-executed outgoing Gamma emission sells (${(gammaShare * 100).toFixed(1)}% Gamma slot, ${compactLiquidationUsd(gammaSellUsdPerDay)}/day swapped to buy & burn target-subnet alpha at epoch)` : " and any chain-executed outgoing Gamma emission sell"} at spot, while ignoring owner and validator emission allocations.</p>
             <details className="lp-helper">
               <summary>Why LP TAO is fixed &amp; how owners reduce it</summary>
@@ -4013,8 +4122,8 @@ export default function Home() {
               </p>
               <ul>
                 <li><strong>Prefer <code>burn</code> over <code>recycle</code>:</strong> burned α stays in <code>alpha_issuance</code> so <code>root_prop</code> (and LP TAO) decays as fast as possible; recycled α slows that decay.</li>
-                <li><strong>Keep Miner burn (<code>MinerBurned</code>) at 0% above cap:</strong> LP absorbs the first {compactTao(lpMaturity.maxLpTaoPerDay)}/day; 100% of additional TAO emission becomes Gross Chain Buys.</li>
-                <li><strong>Lower the <code>miner</code> slot toward 33%:</strong> doesn&apos;t shrink today&apos;s LP cap, but cuts miner sell pressure without losing TAO emission share.</li>
+                <li><strong>Miner burn (UID 0) no longer cuts TAO share (v505):</strong> unlike pre-v505, burning miner incentive cuts miner sell pressure while keeping full EMA-driven TAO inflow — LP absorbs the first {compactTao(lpMaturity.maxLpTaoPerDay)}/day and 100% above that becomes Gross Chain Buys.</li>
+                <li><strong>Lower the <code>miner</code> slot all the way to 0% (v505):</strong> the pre-v505 33% miner floor is lifted, letting non-mining teams eliminate miner sell pressure directly in the emission weight vector without losing TAO share.</li>
                 <li><strong>Watch outgoing <code>gamma</code> emission:</strong> every % routed to Gamma stays in <code>alpha_issuance</code>, but is auto-sold by the chain on your AMM at epoch — offsetting Gross Chain Buys 1-for-1 alongside miner selling.</li>
               </ul>
             </details>
@@ -4042,6 +4151,7 @@ export default function Home() {
             subnet={selectedSubnet}
             burn={burn}
             share={taoShare}
+            derivedShare={derivedTaoShare}
             maxShare={maxShare}
           />
           <aside className="control-panel alpha-panel">
@@ -4069,7 +4179,7 @@ export default function Home() {
         <div className="method-intro">
           <span className="eyebrow">MODEL NOTES / 03</span>
           <h2>What the surfaces mean.</h2>
-          <p>Each canvas is an isometric height mesh: miner burn and TAO emission form the floor, while elevation and colour carry the relative modeled result. The white line is the subset the network can actually produce; the ring marks your current scenario.</p>
+          <p>Each canvas is an isometric height mesh: miner burn and TAO emission form the floor, while elevation and colour carry the relative modeled result. The solid white line shows the v505 EMA-fixed TAO share across 0%–100% burn (the dashed curve shows the pre-v505 burn-cut path for comparison); the ring marks your current scenario.</p>
         </div>
         <div className="formula-grid">
           <article>
@@ -4078,9 +4188,9 @@ export default function Home() {
             <p>Each eligible subnet&apos;s moving price becomes its starting demand share.</p>
           </article>
           <article>
-            <span>02 · BURN + GATE</span>
-            <code>sᵢ → sᵢ·gate(sᵢ) → normalize</code>
-            <p>Burn-adjusted demand is renormalized across every eligible subnet, {effectiveGateRank === 0 ? "with Hill gating disabled" : `passed through the fixed rank-${effectiveGateRank} Hill gate`}, then redistributed over enabled subnets.</p>
+            <span>02 · EMA + GATE (V505)</span>
+            <code>dᵢ → dᵢ·gate(dᵢ) → normalize</code>
+            <p>EMA demand is {effectiveGateRank === 0 ? "normalized with Hill gating disabled" : `passed directly through the fixed rank-${effectiveGateRank} Hill gate`} and redistributed over enabled subnets. Pre-v505 scaled demand by (1 − MinerBurned) first; Release 505 removed that penalty.</p>
           </article>
           <article>
             <span>03 · NET PRESSURE</span>
@@ -4120,8 +4230,8 @@ export default function Home() {
         </div>
         <div>
           <span>MODEL SOURCE</span>
-          <b>Bittensor runtime formula · θ {(gateBar * 100).toFixed(3)}%</b>
-          <small>0.5 τ / block · 12-second blocks · {effectiveGateRank === 0 ? "gate off for visualization" : `rank-${effectiveGateRank} midpoint fixed for the loaded scenario`}</small>
+          <b>Bittensor v505 runtime formula · θ {(gateBar * 100).toFixed(3)}%</b>
+          <small>0.5 τ / block · 12-second blocks · {effectiveGateRank === 0 ? "gate off for visualization" : `rank-${effectiveGateRank} EMA midpoint fixed for the loaded scenario`}</small>
         </div>
       </section>
 

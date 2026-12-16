@@ -11,6 +11,7 @@ import {
   calculateEmissionSplitBreakdown,
   calculateGammaEmissionSell,
   calculateGrossAllocationGapUsd,
+  calculateLegacyPre505TaoShare,
   calculateMinerLiquidation,
   calculateRootBaselineShare,
   calculateSubnetGatePassThrough,
@@ -35,7 +36,7 @@ import {
   resolveMinerShare,
   rootProportionForAlpha,
   setEmissionWeightSlot,
-  solveBurnForShare,
+  solveEmaForTaoShare,
   validateEmissionWeights,
 } from "../app/emission-model.ts";
 import { INACTIVE_SUBNETS, SUBNETS } from "../app/emission-data.ts";
@@ -93,11 +94,12 @@ test("miner liquidation converts all post-burn miner alpha to TAO at spot", () =
   assert.equal(resolveMinerShare(-0.2), 0);
 });
 
-test("changing one subnet burn renormalizes every subnet", () => {
+test("v505: miner burn no longer scales TAO emission share (contrasted with pre-v505)", () => {
   const subnets = [point(1, 0.6), point(2, 0.4)];
   const gateBar = 0.1;
   const baseline = calculateTaoShare(subnets, gateBar, 3, 1, 0);
   const selectedBurns = calculateTaoShare(subnets, gateBar, 3, 1, 0.5);
+  const selectedFullBurn = calculateTaoShare(subnets, gateBar, 3, 1, 1);
   const otherSubnetBurns = calculateTaoShare(
     [point(1, 0.6), point(2, 0.4, 0.5)],
     gateBar,
@@ -106,30 +108,47 @@ test("changing one subnet burn renormalizes every subnet", () => {
     0,
   );
 
-  assert.ok(selectedBurns < baseline);
-  assert.ok(otherSubnetBurns > baseline);
+  // Release 505: MinerBurned is observational for inter-subnet shares.
+  assert.equal(selectedBurns, baseline);
+  assert.equal(selectedFullBurn, baseline);
+  assert.equal(otherSubnetBurns, baseline);
+
+  // Pre-v505 reference model still captures the old burn-cut behavior for comparison.
+  const pre505Baseline = calculateLegacyPre505TaoShare(subnets, gateBar, 3, 1, 0);
+  const pre505HalfBurn = calculateLegacyPre505TaoShare(subnets, gateBar, 3, 1, 0.5);
+  const pre505FullBurn = calculateLegacyPre505TaoShare(subnets, gateBar, 3, 1, 1);
+  assert.equal(pre505Baseline, baseline);
+  assert.ok(pre505HalfBurn < pre505Baseline);
+  assert.equal(pre505FullBurn, 0);
 });
 
-test("rank gate uses the requested burn-adjusted demand rank", () => {
-  const subnets = Array.from({ length: 50 }, (_, index) => point(index + 1, 50 - index));
+test("v505: rank gate uses EMA-price demand rank regardless of minerBurned", () => {
+  const subnets = Array.from({ length: 50 }, (_, index) => point(index + 1, 50 - index, index === 0 ? 0.9 : 0));
   const bar = deriveRankGateBar(subnets, 48);
   const total = subnets.reduce((sum, subnet) => sum + subnet.emaPrice, 0);
   assert.ok(Math.abs(bar - 3 / total) < Number.EPSILON);
 });
 
-test("rank overrides and gate-off redistribute the full network and preserve burn inversion", () => {
+test("rank overrides and gate-off redistribute the full network and solveEmaForTaoShare inverts cleanly", () => {
   const subnets = [point(1, 0.6), point(2, 0.3), point(3, 0.1)];
   const allocations = [0, 1, 2, 3].map((rank) => {
     const bar = deriveRankGateBar(subnets, rank);
-    const shares = subnets.map((subnet) => calculateTaoShare(subnets, bar, 3, subnet.netuid, 0));
+    const shares = subnets.map((subnet) => calculateTaoShare(subnets, bar, 3, subnet.netuid));
     assert.ok(Math.abs(shares.reduce((sum, share) => sum + share, 0) - 1) < 1e-12);
-    const target = calculateTaoShare(subnets, bar, 3, 2, 0.4);
-    assert.ok(Math.abs(solveBurnForShare(subnets, bar, 3, 2, target) - 0.4) < 1e-12);
+    const solved = solveEmaForTaoShare(subnets, bar, 3, 2, shares[1]);
+    assert.ok(solved !== null);
+    assert.ok(Math.abs(solved.emaPrice - 0.3) < 1e-9);
+    assert.equal(solved.cappedByProtocol, false);
     return shares;
   });
   allocations[0].forEach((share, index) => assert.ok(Math.abs(share - subnets[index].emaPrice) < 1e-12));
   assert.ok(allocations[1][0] > allocations[3][0]);
   assert.ok(allocations[1][2] < allocations[3][2]);
+
+  // High hypothetical share flags cappedByProtocol when implied EMA > 1.0 tau.
+  const bar = deriveRankGateBar(subnets, 2);
+  const highTarget = solveEmaForTaoShare(subnets, bar, 3, 2, 0.85);
+  assert.ok(highTarget !== null && highTarget.emaPrice > 1 && highTarget.cappedByProtocol === true);
 });
 
 test("TaoStats v1 records become one normalized live model snapshot", () => {
@@ -256,17 +275,17 @@ test("spot price scenarios update routing and liquidation without changing deman
   assert.ok(calculateGrossAllocationGapUsd(0.03, minerAfter) < calculateGrossAllocationGapUsd(0.03, minerBefore));
 });
 
-test("optional EMA scaling renormalizes allocation and preserves inverse burn solving at a fixed gate", () => {
+test("optional EMA scaling renormalizes allocation and preserves EMA inversion at a fixed gate", () => {
   const subnets = [point(1, 0.6, 0.3), point(2, 0.4)];
   const gate = deriveRankGateBar(subnets, 2);
   const scenario = applyAlphaPriceScenario(subnets, 1, 0.2, true);
   assert.equal(scenario[0].emaPrice, 1.2);
   assert.equal(scenario[1], subnets[1]);
-  const share = calculateTaoShare(scenario, gate, 3, 1, 0.3);
-  assert.ok(share > calculateTaoShare(subnets, gate, 3, 1, 0.3));
-  assert.ok(Math.abs(solveBurnForShare(scenario, gate, 3, 1, share) - 0.3) < 1e-10);
-  const lowerBurnShare = calculateTaoShare(scenario, gate, 3, 1, 0.1);
-  assert.ok(lowerBurnShare > share);
+  const share = calculateTaoShare(scenario, gate, 3, 1);
+  assert.ok(share > calculateTaoShare(subnets, gate, 3, 1));
+  const solved = solveEmaForTaoShare(scenario, gate, 3, 1, share);
+  assert.ok(solved !== null && Math.abs(solved.emaPrice - 1.2) < 1e-9);
+  assert.equal(calculateTaoShare(scenario, gate, 3, 1, 0.1), share);
 });
 
 test("disabled, invalid and reference-price scenarios preserve baseline inputs", () => {
@@ -302,16 +321,25 @@ test("emission weight split enforces chain v1 caps, root-off-the-top floor, and 
   assert.ok(Math.abs(at41.rootStakerTaoPerDay - at20.rootStakerTaoPerDay) < 1e-9);
   assert.ok(at20.alphaValidatorTaoPerDay < at41.alphaValidatorTaoPerDay);
 
-  // Rejects chain cap violations explicitly.
+  // Release 505 lifted the pre-v505 33% miner floor and 33% burn+recycle cap:
+  // non-mining splits with 0% miner and >33% burn are now chain-valid.
+  const nonMiningV505 = validateEmissionWeights(
+    { burn: 0.70, recycle: 0, owner: 0.18, validator: 0.12, miner: 0, gamma: 0 },
+    sn51RootProp,
+    true,
+  );
+  assert.equal(nonMiningV505.valid, true, `expected v505 non-mining split valid: ${nonMiningV505.errors.join("; ")}`);
+
+  // Still rejects remaining v505 caps (owner > 33%, validator <= root baseline, negative miner).
   const invalid = validateEmissionWeights(
-    { burn: 0.20, recycle: 0.20, owner: 0.35, validator: 0.05, miner: 0.20, gamma: 0 },
+    { burn: 0.20, recycle: 0.20, owner: 0.35, validator: 0.05, miner: -0.05, gamma: 0 },
     sn51RootProp,
     true,
   );
   assert.equal(invalid.valid, false);
-  assert.ok(invalid.errors.some((msg) => /33%/.test(msg)));
+  assert.ok(invalid.errors.some((msg) => /Owner slot exceeds the 33%/.test(msg)));
   assert.ok(invalid.errors.some((msg) => /ValidatorEmissionTooLowToPreserveRoot/.test(msg)));
-  assert.ok(invalid.errors.some((msg) => /Miner slot/.test(msg)));
+  assert.ok(invalid.errors.some((msg) => /Miner slot cannot be negative/.test(msg)));
 
   // Constrained edits and all presets stay chain-valid across normal and leased subnets.
   for (const leased of [false, true]) {
@@ -319,6 +347,13 @@ test("emission weight split enforces chain v1 caps, root-off-the-top floor, and 
       const next = buildEmissionWeightPreset(preset, sn51Weights, sn51RootProp, leased);
       const check = validateEmissionWeights(next, sn51RootProp, leased);
       assert.equal(check.valid, true, `preset ${preset} leased=${leased} failed: ${check.errors.join("; ")}`);
+      if (preset === "min-miner") {
+        assert.equal(next.miner, 0);
+      }
+      if (preset === "max-burn") {
+        assert.equal(next.miner, 0);
+        assert.ok(next.burn > 0.5, `expected v505 max-burn > 50%, got ${next.burn}`);
+      }
     }
   }
 
@@ -552,10 +587,12 @@ test("root prop maturity projection models decay, buyback crossover, regime orde
     assert.ok(active.series[i].rootProportion <= active.series[i - 1].rootProportion);
   }
 
-  // Recycling slows alpha_issuance growth and increases maturity ETA.
+  // Recycling slows alpha_issuance growth and increases maturity ETA (v505 allows > 33% recycle).
   const recycled = projectRootPropMaturity({ ...baseParams, regime: "active", recycleShare: 0.33 });
+  const heavyRecycled = projectRootPropMaturity({ ...baseParams, regime: "active", recycleShare: 0.60 });
   assert.ok(recycled.targetEtaDays > active.targetEtaDays);
   assert.ok(recycled.recycleDelayDays > 50);
+  assert.ok(heavyRecycled.targetEtaDays > recycled.targetEtaDays);
 
   // Lower root stake accelerates maturity; higher root stake delays it.
   const lowerRoot = projectRootPropMaturity({ ...baseParams, regime: "active", rootStakeMultiplier: 0.5 });

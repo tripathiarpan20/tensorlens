@@ -38,7 +38,7 @@ export const BLOCK_EMISSION_TAO = 0.5;
 export const BLOCKS_PER_DAY = 7200;
 export const MINER_FRACTION = 0.41;
 export const GATE_RANK = 48;
-export const GATE_BAR = 0.005487806020548963;
+export const GATE_BAR = 0.005127698959578308;
 export const GATE_EXPONENT = 3;
 
 export const SUBNETS: SubnetPoint[] = [

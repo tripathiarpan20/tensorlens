@@ -31,12 +31,16 @@ export const DEFAULT_EMISSION_WEIGHTS: EmissionWeights = {
 };
 
 export const EMISSION_WEIGHT_LIMITS = {
-  maxBurnRecycle: 0.33,
+  // Release 505 lifted the pre-v505 33% combined burn+recycle cap and 33% miner floor.
+  // Effective ceilings are bounded only by owner/validator floors and the sum-to-1 rule.
+  maxBurnRecycle: 1,
+  legacyPre505MaxBurnRecycle: 0.33,
   minOwner: 0,
   leasedMinOwner: 0.18,
   maxOwner: 0.33,
   maxValidator: 0.50,
-  minMiner: 0.33,
+  minMiner: 0,
+  legacyPre505MinMiner: 0.33,
   maxGammaPerTarget: 0.10,
   maxGammaTargets: 16,
   defaultValidatorShare: 0.41,
@@ -121,9 +125,6 @@ export function validateEmissionWeights(
   if (weights.gamma < -eps) {
     errors.push("Gamma slot cannot be negative.");
   }
-  if (weights.burn + weights.recycle > EMISSION_WEIGHT_LIMITS.maxBurnRecycle + eps) {
-    errors.push("Burn + recycle exceeds the 33% chain cap (BurnRecycleEmissionAboveMaximum).");
-  }
   if (weights.owner < ownerMin - eps) {
     errors.push(leased ? "Owner slot on a leased subnet must be at least 18%." : "Owner slot cannot be negative.");
   }
@@ -141,7 +142,7 @@ export function validateEmissionWeights(
     errors.push("Validator slot must be positive.");
   }
   if (weights.miner < EMISSION_WEIGHT_LIMITS.minMiner - eps) {
-    errors.push("Miner slot cannot fall below the 33% chain floor.");
+    errors.push("Miner slot cannot be negative.");
   }
   const sum = weights.burn + weights.recycle + weights.owner + weights.validator + weights.miner + weights.gamma;
   if (Math.abs(sum - 1) > 1e-3) {
@@ -370,7 +371,14 @@ export function buildEmissionWeightPreset(
   }
 
   if (preset === "min-miner") {
-    return setEmissionWeightSlot(reference, "miner", EMISSION_WEIGHT_LIMITS.minMiner, rootProportion, leased);
+    return setEmissionWeightSlot(
+      reference,
+      "miner",
+      EMISSION_WEIGHT_LIMITS.minMiner,
+      rootProportion,
+      leased,
+      reference.recycle === 0 ? ["recycle"] : [],
+    );
   }
 
   if (preset === "gamma-10") {
@@ -583,15 +591,49 @@ export function calculateTaoShare(
   gateBar: number,
   gateExponent: number,
   selectedNetuid: number,
+  _selectedBurn = 0,
+) {
+  // Release 505: MinerBurned no longer scales inter-subnet TAO emission shares.
+  // Shares are derived purely from EMA-price demand, Hill-gated, then redistributed
+  // across emission-enabled subnets.
+  void _selectedBurn;
+  const emaTotal = subnets.reduce((sum, subnet) => sum + Math.max(0, subnet.emaPrice), 0);
+  const gated = subnets.map((subnet) => {
+    const share = emaTotal > 0 ? Math.max(0, subnet.emaPrice) / emaTotal : 0;
+    const gate = share > 0 && gateBar > 0
+      ? 1 / (1 + Math.pow(gateBar / share, gateExponent))
+      : share > 0 ? 1 : 0;
+    return { subnet, share, gated: share * gate };
+  });
+  const gatedTotal = gated.reduce((sum, item) => sum + item.gated, 0);
+  const normalized = gated.map((item) => ({
+    ...item,
+    final: gatedTotal > 0 ? item.gated / gatedTotal : item.share,
+  }));
+  const enabledTotal = normalized.reduce(
+    (sum, item) => sum + (item.subnet.emissionEnabled ? item.final : 0),
+    0,
+  );
+  const selected = normalized.find((item) => item.subnet.netuid === selectedNetuid);
+  return selected?.subnet.emissionEnabled && enabledTotal > 0 ? selected.final / enabledTotal : 0;
+}
+
+// Pre-v505 model (kept for explicit visual contrast on the 3D emission surfaces):
+// scaled EMA-price demand shares by (1 - MinerBurned) before the Hill gate.
+export function calculateLegacyPre505TaoShare(
+  subnets: SubnetPoint[],
+  gateBar: number,
+  gateExponent: number,
+  selectedNetuid: number,
   selectedBurn: number,
 ) {
-  const emaTotal = subnets.reduce((sum, subnet) => sum + subnet.emaPrice, 0);
+  const emaTotal = subnets.reduce((sum, subnet) => sum + Math.max(0, subnet.emaPrice), 0);
   const adjusted = subnets.map((subnet) => {
     const burn = subnet.netuid === selectedNetuid ? selectedBurn : subnet.minerBurned;
     return {
       subnet,
       weight: emaTotal > 0
-        ? (subnet.emaPrice / emaTotal) * (1 - Math.min(1, Math.max(0, burn)))
+        ? (Math.max(0, subnet.emaPrice) / emaTotal) * (1 - Math.min(1, Math.max(0, burn)))
         : 0,
     };
   });
@@ -616,25 +658,42 @@ export function calculateTaoShare(
   return selected?.subnet.emissionEnabled && enabledTotal > 0 ? selected.final / enabledTotal : 0;
 }
 
-export function solveBurnForShare(
+// Solves for the selected subnet's EMA price that yields targetShare under v505
+// (holding other subnets' EMA prices and the fixed gate bar constant).
+// Returns { emaPrice, cappedByProtocol } where cappedByProtocol is true if the
+// implied EMA exceeds Bittensor's 1.0 τ EMA spot-input ceiling.
+export function solveEmaForTaoShare(
   subnets: SubnetPoint[],
   gateBar: number,
   gateExponent: number,
   netuid: number,
   targetShare: number,
-) {
+): { emaPrice: number; cappedByProtocol: boolean } | null {
+  const selected = subnets.find((subnet) => subnet.netuid === netuid);
+  if (!selected || !selected.emissionEnabled) return null;
+  if (!Number.isFinite(targetShare) || targetShare <= 0) {
+    return { emaPrice: 0, cappedByProtocol: false };
+  }
+  const evalAtEma = (emaPrice: number) => calculateTaoShare(
+    subnets.map((subnet) => subnet.netuid === netuid ? { ...subnet, emaPrice } : subnet),
+    gateBar,
+    gateExponent,
+    netuid,
+  );
+  if (targetShare >= 1 - 1e-9) return null;
   let low = 0;
   let high = 1;
-  const highShare = calculateTaoShare(subnets, gateBar, gateExponent, netuid, low);
-  if (targetShare >= highShare) return 0;
-  if (targetShare <= calculateTaoShare(subnets, gateBar, gateExponent, netuid, high)) return 1;
+  while (evalAtEma(high) < targetShare && high < 1e6) {
+    high *= 2;
+  }
+  if (evalAtEma(high) < targetShare) return null;
   for (let i = 0; i < 48; i++) {
     const mid = (low + high) / 2;
-    const share = calculateTaoShare(subnets, gateBar, gateExponent, netuid, mid);
-    if (share > targetShare) low = mid;
+    if (evalAtEma(mid) < targetShare) low = mid;
     else high = mid;
   }
-  return (low + high) / 2;
+  const emaPrice = (low + high) / 2;
+  return { emaPrice, cappedByProtocol: emaPrice > 1 };
 }
 
 export function calculateSubnetGatePassThrough(
@@ -642,39 +701,29 @@ export function calculateSubnetGatePassThrough(
   gateBar: number,
   gateExponent: number,
   selectedNetuid: number,
-  selectedBurn: number,
+  _selectedBurn = 0,
 ) {
-  const emaTotal = subnets.reduce((sum, subnet) => sum + subnet.emaPrice, 0);
-  if (emaTotal <= 0) return { burnAdjustedShare: 0, gatePassThrough: 0 };
-  const adjusted = subnets.map((subnet) => {
-    const burn = subnet.netuid === selectedNetuid ? selectedBurn : subnet.minerBurned;
-    return {
-      netuid: subnet.netuid,
-      weight: (subnet.emaPrice / emaTotal) * (1 - Math.min(1, Math.max(0, burn))),
-    };
-  });
-  const adjustedTotal = adjusted.reduce((sum, item) => sum + item.weight, 0);
-  const target = adjusted.find((item) => item.netuid === selectedNetuid);
-  const burnAdjustedShare = target && adjustedTotal > 0 ? target.weight / adjustedTotal : 0;
-  const gatePassThrough = burnAdjustedShare > 0 && gateBar > 0
-    ? 1 / (1 + Math.pow(gateBar / burnAdjustedShare, gateExponent))
-    : burnAdjustedShare > 0 ? 1 : 0;
-  return { burnAdjustedShare, gatePassThrough };
+  void _selectedBurn;
+  const emaTotal = subnets.reduce((sum, subnet) => sum + Math.max(0, subnet.emaPrice), 0);
+  if (emaTotal <= 0) return { demandShare: 0, burnAdjustedShare: 0, gatePassThrough: 0 };
+  const target = subnets.find((subnet) => subnet.netuid === selectedNetuid);
+  const demandShare = target ? Math.max(0, target.emaPrice) / emaTotal : 0;
+  const gatePassThrough = demandShare > 0 && gateBar > 0
+    ? 1 / (1 + Math.pow(gateBar / demandShare, gateExponent))
+    : demandShare > 0 ? 1 : 0;
+  // burnAdjustedShare kept as an alias of demandShare (v505 removed burn scaling).
+  return { demandShare, burnAdjustedShare: demandShare, gatePassThrough };
 }
 
 export function deriveRankGateBar(
-  subnets: Pick<SubnetPoint, "emaPrice" | "minerBurned">[],
+  subnets: Pick<SubnetPoint, "emaPrice">[],
   rank: number,
 ) {
-  const total = subnets.reduce((sum, subnet) => sum + subnet.emaPrice, 0);
+  // Release 505: theta is selected from EMA-price demand shares without (1 - MinerBurned).
+  const total = subnets.reduce((sum, subnet) => sum + Math.max(0, subnet.emaPrice), 0);
   if (total <= 0 || rank <= 0) return 0;
-  const weights = subnets.map(
-    (subnet) => (subnet.emaPrice / total) * (1 - Math.min(1, Math.max(0, subnet.minerBurned))),
-  );
-  const weightTotal = weights.reduce((sum, weight) => sum + weight, 0);
-  if (weightTotal <= 0) return 0;
-  const positiveShares = weights
-    .map((weight) => weight / weightTotal)
+  const positiveShares = subnets
+    .map((subnet) => Math.max(0, subnet.emaPrice) / total)
     .filter((share) => share > 0)
     .sort((a, b) => b - a);
   return positiveShares[Math.min(rank, positiveShares.length) - 1] ?? 0;
@@ -981,7 +1030,7 @@ export function estimateSubnetMaturityPeriod(
   const currentRootProportion = subnet.rootProportion > 0
     ? clamp(subnet.rootProportion, 0, 1)
     : safeX / (safeX + currentAlpha);
-  const recycleShare = clamp(options?.recycleShare ?? subnet.recycleShare ?? 0, 0, 0.33);
+  const recycleShare = clamp(options?.recycleShare ?? subnet.recycleShare ?? 0, 0, 0.99);
   const matureTargetAlpha = alphaForRootProportion(matureRootProportion, safeX);
   const remainingAlpha = Math.max(0, matureTargetAlpha - currentAlpha);
   const maturityProgress = matureTargetAlpha > 0 ? clamp(currentAlpha / matureTargetAlpha, 0, 1) : 1;
@@ -1332,7 +1381,7 @@ export function projectRootPropMaturity(params: {
   const safeMinerShare = resolveMinerShare(params.minerShare, MINER_FRACTION);
   const safeMinerBurn = clamp(Number.isFinite(params.minerBurn) ? params.minerBurn : 0, 0, 1);
   const safeGammaShare = resolveGammaShare(params.gammaShare, 0);
-  const recycle = clamp(params.recycleShare ?? 0, 0, EMISSION_WEIGHT_LIMITS.maxBurnRecycle);
+  const recycle = clamp(params.recycleShare ?? 0, 0, 0.99);
   const regime: MaturityRegime = params.regime ?? "active";
   const matureRef = clamp(params.matureReferenceRootProportion ?? DEFAULT_MATURE_ROOT_PROPORTION, 0.05, 0.8);
   const targetRootProportion = clamp(params.targetRootProportion ?? matureRef, 0.05, 0.95);
