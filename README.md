@@ -3,8 +3,8 @@
 Tensor Lens gives subnet owners and miners a shared view of the same emissions
 system under **Bittensor Release 505–509** (including Release 508's pool
 liquidity tax and Release 509's composable Flow Gate + matured-price discount).
-Explore EMA-driven TAO emission shares, V509's credited-flow rank gate (off with
-`λ = 0` by default to match Finney launch parity), how UID 0 miner burn and eTAO
+Explore EMA-driven TAO emission shares with V509's credited-flow rank gate
+always active (`T = 50`, `λ = 1` default), how UID 0 miner burn and eTAO
 emission weight splits reduce miner liquidation without cutting TAO share
 (contrasted with `pre-v505`), and when the root-proportion alpha injection cap
 binds.
