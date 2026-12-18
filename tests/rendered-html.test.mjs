@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { access, readFile } from "node:fs/promises";
 import test from "node:test";
+import { INACTIVE_SUBNETS, SUBNETS } from "../app/emission-data.ts";
+import { isSubnetEmissionsDisabled } from "../app/emission-model.ts";
 
 async function render() {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
@@ -48,6 +50,13 @@ test("server-renders the Tensor Lens emissions dashboard", async () => {
   assert.match(html, /GAMMA EMISSION SHARE/i);
   assert.match(html, /MINER EMISSION SHARE/i);
   assert.match(html, /Rank 48.*midpoint/i);
+  assert.match(html, /Release 505/i);
+  assert.match(html, /pre-v505/i);
+  assert.match(html, /v505 EMA-fixed TAO path/i);
+  assert.match(html, /pre-v505 burn-cut path/i);
+  assert.match(html, /Decoupled \(v505\)/i);
+  assert.match(html, /Model hypothetical TAO emission jump/i);
+  assert.match(html, /range-label\s+is-disabled[^>]*><span>TAO emission \(EMA-driven\)<\/span>/);
   assert.match(html, /TOTAL TAO ALLOCATION.*DAY/i);
   assert.match(html, /TOTAL ALPHA EMISSION.*DAY/i);
   assert.match(html, /Model hypothetical root proportion/i);
@@ -74,8 +83,9 @@ test("server-renders the Tensor Lens emissions dashboard", async () => {
   assert.match(html, /Why LP TAO is fixed.*reduce it/i);
   assert.match(html, /role="tablist"/i);
   assert.match(html, /Root Prop Maturity/i);
+  const disabledCount = [...SUBNETS, ...INACTIVE_SUBNETS].filter(isSubnetEmissionsDisabled).length;
   assert.match(html, /Emissions off \/ For sale/i);
-  assert.match(html, /Emissions disabled \/ For sale \(2\)/i);
+  assert.match(html, new RegExp(`Emissions disabled \\/ For sale \\(${disabledCount}\\)`, "i"));
   assert.match(html, /SN109 · Subnet 109 · Startup · Emissions off/i);
   assert.match(html, /SN134 · Subnet 134 · Startup · Emissions off/i);
   assert.doesNotMatch(html, /\$\$[0-9]/);
@@ -107,6 +117,8 @@ test("ships finished metadata, data, and social preview", async () => {
   assert.match(page, /NET PROFIT </);
   assert.match(page, /Assumes α price remains the same/);
   assert.match(page, /assumes α price remains constant at/);
+  assert.match(page, /Pool liquidity tax \(v508\)/);
+  assert.match(page, /PoolLiquidityTaxBps/);
   assert.match(page, /target-alpha-rank/);
   assert.match(page, /deriveTargetPriceForAlphaRank/);
   assert.match(page, /calculateTaoShare/);

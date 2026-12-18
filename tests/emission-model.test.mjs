@@ -11,6 +11,7 @@ import {
   calculateEmissionSplitBreakdown,
   calculateGammaEmissionSell,
   calculateGrossAllocationGapUsd,
+  calculateLegacyPre505TaoShare,
   calculateMinerLiquidation,
   calculateRootBaselineShare,
   calculateSubnetGatePassThrough,
@@ -18,11 +19,14 @@ import {
   computeRateLimitCooldownMs,
   CONVICTION_MIN_SUBNET_AGE_BLOCKS,
   CONVICTION_TAKEOVER_SHARE,
+  dailyPoolLiquidityTaxFraction,
   DEFAULT_EMISSION_WEIGHTS,
+  DEFAULT_POOL_LIQUIDITY_TAX_RATE,
   deriveAlphaPriceRanks,
   deriveMatureRootProportion,
   deriveNetworkRootStakeWeight,
   deriveRankGateBar,
+  deriveSubnetPoolAlpha,
   deriveTargetPriceForAlphaRank,
   estimateDaysToTargetAlpha,
   estimateLpCeilingAndMaturity,
@@ -30,12 +34,13 @@ import {
   getEmissionWeightBounds,
   getSubnetEmissionStatus,
   isSubnetEmissionsDisabled,
+  MAX_POOL_LIQUIDITY_TAX_RATE,
   projectRootPropMaturity,
   resolveGammaShare,
   resolveMinerShare,
   rootProportionForAlpha,
   setEmissionWeightSlot,
-  solveBurnForShare,
+  solveEmaForTaoShare,
   validateEmissionWeights,
 } from "../app/emission-model.ts";
 import { INACTIVE_SUBNETS, SUBNETS } from "../app/emission-data.ts";
@@ -93,11 +98,12 @@ test("miner liquidation converts all post-burn miner alpha to TAO at spot", () =
   assert.equal(resolveMinerShare(-0.2), 0);
 });
 
-test("changing one subnet burn renormalizes every subnet", () => {
+test("v505: miner burn no longer scales TAO emission share (contrasted with pre-v505)", () => {
   const subnets = [point(1, 0.6), point(2, 0.4)];
   const gateBar = 0.1;
   const baseline = calculateTaoShare(subnets, gateBar, 3, 1, 0);
   const selectedBurns = calculateTaoShare(subnets, gateBar, 3, 1, 0.5);
+  const selectedFullBurn = calculateTaoShare(subnets, gateBar, 3, 1, 1);
   const otherSubnetBurns = calculateTaoShare(
     [point(1, 0.6), point(2, 0.4, 0.5)],
     gateBar,
@@ -106,30 +112,47 @@ test("changing one subnet burn renormalizes every subnet", () => {
     0,
   );
 
-  assert.ok(selectedBurns < baseline);
-  assert.ok(otherSubnetBurns > baseline);
+  // Release 505: MinerBurned is observational for inter-subnet shares.
+  assert.equal(selectedBurns, baseline);
+  assert.equal(selectedFullBurn, baseline);
+  assert.equal(otherSubnetBurns, baseline);
+
+  // Pre-v505 reference model still captures the old burn-cut behavior for comparison.
+  const pre505Baseline = calculateLegacyPre505TaoShare(subnets, gateBar, 3, 1, 0);
+  const pre505HalfBurn = calculateLegacyPre505TaoShare(subnets, gateBar, 3, 1, 0.5);
+  const pre505FullBurn = calculateLegacyPre505TaoShare(subnets, gateBar, 3, 1, 1);
+  assert.equal(pre505Baseline, baseline);
+  assert.ok(pre505HalfBurn < pre505Baseline);
+  assert.equal(pre505FullBurn, 0);
 });
 
-test("rank gate uses the requested burn-adjusted demand rank", () => {
-  const subnets = Array.from({ length: 50 }, (_, index) => point(index + 1, 50 - index));
+test("v505: rank gate uses EMA-price demand rank regardless of minerBurned", () => {
+  const subnets = Array.from({ length: 50 }, (_, index) => point(index + 1, 50 - index, index === 0 ? 0.9 : 0));
   const bar = deriveRankGateBar(subnets, 48);
   const total = subnets.reduce((sum, subnet) => sum + subnet.emaPrice, 0);
   assert.ok(Math.abs(bar - 3 / total) < Number.EPSILON);
 });
 
-test("rank overrides and gate-off redistribute the full network and preserve burn inversion", () => {
+test("rank overrides and gate-off redistribute the full network and solveEmaForTaoShare inverts cleanly", () => {
   const subnets = [point(1, 0.6), point(2, 0.3), point(3, 0.1)];
   const allocations = [0, 1, 2, 3].map((rank) => {
     const bar = deriveRankGateBar(subnets, rank);
-    const shares = subnets.map((subnet) => calculateTaoShare(subnets, bar, 3, subnet.netuid, 0));
+    const shares = subnets.map((subnet) => calculateTaoShare(subnets, bar, 3, subnet.netuid));
     assert.ok(Math.abs(shares.reduce((sum, share) => sum + share, 0) - 1) < 1e-12);
-    const target = calculateTaoShare(subnets, bar, 3, 2, 0.4);
-    assert.ok(Math.abs(solveBurnForShare(subnets, bar, 3, 2, target) - 0.4) < 1e-12);
+    const solved = solveEmaForTaoShare(subnets, bar, 3, 2, shares[1]);
+    assert.ok(solved !== null);
+    assert.ok(Math.abs(solved.emaPrice - 0.3) < 1e-9);
+    assert.equal(solved.cappedByProtocol, false);
     return shares;
   });
   allocations[0].forEach((share, index) => assert.ok(Math.abs(share - subnets[index].emaPrice) < 1e-12));
   assert.ok(allocations[1][0] > allocations[3][0]);
   assert.ok(allocations[1][2] < allocations[3][2]);
+
+  // High hypothetical share flags cappedByProtocol when implied EMA > 1.0 tau.
+  const bar = deriveRankGateBar(subnets, 2);
+  const highTarget = solveEmaForTaoShare(subnets, bar, 3, 2, 0.85);
+  assert.ok(highTarget !== null && highTarget.emaPrice > 1 && highTarget.cappedByProtocol === true);
 });
 
 test("TaoStats v1 records become one normalized live model snapshot", () => {
@@ -256,17 +279,17 @@ test("spot price scenarios update routing and liquidation without changing deman
   assert.ok(calculateGrossAllocationGapUsd(0.03, minerAfter) < calculateGrossAllocationGapUsd(0.03, minerBefore));
 });
 
-test("optional EMA scaling renormalizes allocation and preserves inverse burn solving at a fixed gate", () => {
+test("optional EMA scaling renormalizes allocation and preserves EMA inversion at a fixed gate", () => {
   const subnets = [point(1, 0.6, 0.3), point(2, 0.4)];
   const gate = deriveRankGateBar(subnets, 2);
   const scenario = applyAlphaPriceScenario(subnets, 1, 0.2, true);
   assert.equal(scenario[0].emaPrice, 1.2);
   assert.equal(scenario[1], subnets[1]);
-  const share = calculateTaoShare(scenario, gate, 3, 1, 0.3);
-  assert.ok(share > calculateTaoShare(subnets, gate, 3, 1, 0.3));
-  assert.ok(Math.abs(solveBurnForShare(scenario, gate, 3, 1, share) - 0.3) < 1e-10);
-  const lowerBurnShare = calculateTaoShare(scenario, gate, 3, 1, 0.1);
-  assert.ok(lowerBurnShare > share);
+  const share = calculateTaoShare(scenario, gate, 3, 1);
+  assert.ok(share > calculateTaoShare(subnets, gate, 3, 1));
+  const solved = solveEmaForTaoShare(scenario, gate, 3, 1, share);
+  assert.ok(solved !== null && Math.abs(solved.emaPrice - 1.2) < 1e-9);
+  assert.equal(calculateTaoShare(scenario, gate, 3, 1, 0.1), share);
 });
 
 test("disabled, invalid and reference-price scenarios preserve baseline inputs", () => {
@@ -302,16 +325,25 @@ test("emission weight split enforces chain v1 caps, root-off-the-top floor, and 
   assert.ok(Math.abs(at41.rootStakerTaoPerDay - at20.rootStakerTaoPerDay) < 1e-9);
   assert.ok(at20.alphaValidatorTaoPerDay < at41.alphaValidatorTaoPerDay);
 
-  // Rejects chain cap violations explicitly.
+  // Release 505 lifted the pre-v505 33% miner floor and 33% burn+recycle cap:
+  // non-mining splits with 0% miner and >33% burn are now chain-valid.
+  const nonMiningV505 = validateEmissionWeights(
+    { burn: 0.70, recycle: 0, owner: 0.18, validator: 0.12, miner: 0, gamma: 0 },
+    sn51RootProp,
+    true,
+  );
+  assert.equal(nonMiningV505.valid, true, `expected v505 non-mining split valid: ${nonMiningV505.errors.join("; ")}`);
+
+  // Still rejects remaining v505 caps (owner > 33%, validator <= root baseline, negative miner).
   const invalid = validateEmissionWeights(
-    { burn: 0.20, recycle: 0.20, owner: 0.35, validator: 0.05, miner: 0.20, gamma: 0 },
+    { burn: 0.20, recycle: 0.20, owner: 0.35, validator: 0.05, miner: -0.05, gamma: 0 },
     sn51RootProp,
     true,
   );
   assert.equal(invalid.valid, false);
-  assert.ok(invalid.errors.some((msg) => /33%/.test(msg)));
+  assert.ok(invalid.errors.some((msg) => /Owner slot exceeds the 33%/.test(msg)));
   assert.ok(invalid.errors.some((msg) => /ValidatorEmissionTooLowToPreserveRoot/.test(msg)));
-  assert.ok(invalid.errors.some((msg) => /Miner slot/.test(msg)));
+  assert.ok(invalid.errors.some((msg) => /Miner slot cannot be negative/.test(msg)));
 
   // Constrained edits and all presets stay chain-valid across normal and leased subnets.
   for (const leased of [false, true]) {
@@ -319,6 +351,13 @@ test("emission weight split enforces chain v1 caps, root-off-the-top floor, and 
       const next = buildEmissionWeightPreset(preset, sn51Weights, sn51RootProp, leased);
       const check = validateEmissionWeights(next, sn51RootProp, leased);
       assert.equal(check.valid, true, `preset ${preset} leased=${leased} failed: ${check.errors.join("; ")}`);
+      if (preset === "min-miner") {
+        assert.equal(next.miner, 0);
+      }
+      if (preset === "max-burn") {
+        assert.equal(next.miner, 0);
+        assert.ok(next.burn > 0.5, `expected v505 max-burn > 50%, got ${next.burn}`);
+      }
     }
   }
 
@@ -579,10 +618,12 @@ test("root prop maturity projection models decay, buyback crossover, regime orde
     assert.ok(active.series[i].rootProportion <= active.series[i - 1].rootProportion);
   }
 
-  // Recycling slows alpha_issuance growth and increases maturity ETA.
+  // Recycling slows alpha_issuance growth and increases maturity ETA (v505 allows > 33% recycle).
   const recycled = projectRootPropMaturity({ ...baseParams, regime: "active", recycleShare: 0.33 });
+  const heavyRecycled = projectRootPropMaturity({ ...baseParams, regime: "active", recycleShare: 0.60 });
   assert.ok(recycled.targetEtaDays > active.targetEtaDays);
   assert.ok(recycled.recycleDelayDays > 50);
+  assert.ok(heavyRecycled.targetEtaDays > recycled.targetEtaDays);
 
   // Lower root stake accelerates maturity; higher root stake delays it.
   const lowerRoot = projectRootPropMaturity({ ...baseParams, regime: "active", rootStakeMultiplier: 0.5 });
@@ -614,17 +655,50 @@ test("root prop maturity projection models decay, buyback crossover, regime orde
   const sn51 = SUBNETS.find((subnet) => subnet.netuid === 51);
   const matureProj = projectRootPropMaturity({
     currentAlpha: sn51.totalAlpha,
+    currentPoolAlpha: deriveSubnetPoolAlpha(sn51),
+    currentPoolTao: sn51.totalTao,
     currentRootProportion: sn51.rootProportion,
     rootStakeWeight: x,
     taoPerBlock: 455.52 / 7200,
     spotPrice: sn51.spotPrice,
     minerShare: sn51.minerShare,
     minerBurn: sn51.minerBurned,
+    poolLiquidityTaxRate: DEFAULT_POOL_LIQUIDITY_TAX_RATE,
     targetRootProportion: 0.135,
     matureReferenceRootProportion: 0.135,
   });
   assert.equal(matureProj.targetEtaDays, 0);
   assert.equal(matureProj.buybackCrossoverDays, 0);
+  assert.ok(matureProj.currentPoolAlpha > 2_000_000);
+  assert.ok(matureProj.currentPoolTaxAlphaPerDay > 1_000);
+  assert.ok(matureProj.currentPoolTaxTaoPerDay > 50);
+
+  // Release 508 pool liquidity tax: daily compounding matches annual rate and slows root_prop maturity.
+  assert.equal(dailyPoolLiquidityTaxFraction(0), 0);
+  const f18 = dailyPoolLiquidityTaxFraction(0.18);
+  assert.ok(Math.abs(Math.pow(1 - f18, 365) - 0.82) < 1e-12);
+  assert.equal(dailyPoolLiquidityTaxFraction(0.95), dailyPoolLiquidityTaxFraction(MAX_POOL_LIQUIDITY_TAX_RATE));
+
+  const taxed18 = projectRootPropMaturity({
+    ...baseParams,
+    currentPoolAlpha: 130_000,
+    currentPoolTao: 3_500,
+    poolLiquidityTaxRate: 0.18,
+    regime: "active",
+  });
+  const taxed50 = projectRootPropMaturity({
+    ...baseParams,
+    currentPoolAlpha: 130_000,
+    currentPoolTao: 3_500,
+    poolLiquidityTaxRate: 0.50,
+    regime: "active",
+  });
+  assert.ok(taxed18.targetEtaDays !== null && active.targetEtaDays !== null);
+  assert.ok(taxed18.targetEtaDays > active.targetEtaDays);
+  assert.ok(taxed18.poolTaxDelayDays !== null && taxed18.poolTaxDelayDays > 5);
+  assert.ok(taxed50.targetEtaDays !== null && taxed50.targetEtaDays > taxed18.targetEtaDays);
+  assert.ok(taxed18.series[0].poolAlpha === 130_000);
+  assert.ok(taxed18.series[0].poolTaxAlphaPerDay > 0);
 });
 
 test("alpha price rank orders subnets by descending spot price with deterministic netuid tie-breaking", () => {
@@ -663,32 +737,36 @@ test("alpha price rank orders subnets by descending spot price with deterministi
 });
 
 test("EMA convergence mode sets steady-state EMA (capped at 1.0), lifts young-subnet TAO share, and updates maturity crossover", () => {
-  const sn136 = SUBNETS.find((subnet) => subnet.netuid === 136);
-  assert.ok(sn136, "expected young subnet SN136 in bundled snapshot");
   const gateBar = deriveRankGateBar(SUBNETS, 48);
   const x = deriveNetworkRootStakeWeight(SUBNETS);
+  const youngSubnet = SUBNETS.find(
+    (subnet) => subnet.emissionEnabled
+      && subnet.rootProportion > 0.5
+      && calculateSubnetGatePassThrough(SUBNETS, gateBar, 3, subnet.netuid).gatePassThrough < 0.05,
+  );
+  assert.ok(youngSubnet, "expected a young low-EMA enabled subnet in bundled snapshot");
 
-  // Baseline SN136 has tiny lagging EMA and near-zero θ-gate pass-through.
-  const baseShare = calculateTaoShare(SUBNETS, gateBar, 3, 136, sn136.minerBurned);
-  const baseGate = calculateSubnetGatePassThrough(SUBNETS, gateBar, 3, 136, sn136.minerBurned);
+  // Baseline young subnet has tiny lagging EMA and near-zero θ-gate pass-through.
+  const baseShare = calculateTaoShare(SUBNETS, gateBar, 3, youngSubnet.netuid, youngSubnet.minerBurned);
+  const baseGate = calculateSubnetGatePassThrough(SUBNETS, gateBar, 3, youngSubnet.netuid, youngSubnet.minerBurned);
   assert.ok(baseGate.gatePassThrough < 0.05);
 
-  // Converging EMA to a sustained 0.02 τ target lifts SN136 across the rank-48 θ gate.
-  const converged = applyAlphaPriceScenario(SUBNETS, 136, 0.02, "converge");
-  const convergedSn136 = converged.find((subnet) => subnet.netuid === 136);
-  assert.equal(convergedSn136.spotPrice, 0.02);
-  assert.equal(convergedSn136.emaPrice, 0.02);
+  // Converging EMA to a sustained 0.02 τ target lifts the subnet across the rank-48 θ gate.
+  const converged = applyAlphaPriceScenario(SUBNETS, youngSubnet.netuid, 0.02, "converge");
+  const convergedYoung = converged.find((subnet) => subnet.netuid === youngSubnet.netuid);
+  assert.equal(convergedYoung.spotPrice, 0.02);
+  assert.equal(convergedYoung.emaPrice, 0.02);
 
-  const convergedShare = calculateTaoShare(converged, gateBar, 3, 136, sn136.minerBurned);
-  const convergedGate = calculateSubnetGatePassThrough(converged, gateBar, 3, 136, sn136.minerBurned);
+  const convergedShare = calculateTaoShare(converged, gateBar, 3, youngSubnet.netuid, youngSubnet.minerBurned);
+  const convergedGate = calculateSubnetGatePassThrough(converged, gateBar, 3, youngSubnet.netuid, youngSubnet.minerBurned);
   assert.ok(convergedGate.gatePassThrough > 0.75);
   assert.ok(convergedShare > baseShare * 10);
 
   // Protocol caps EMA input at 1.0 τ even if target spot exceeds 1.0 τ.
-  const highTarget = applyAlphaPriceScenario(SUBNETS, 136, 1.5, "converge");
-  const highSn136 = highTarget.find((subnet) => subnet.netuid === 136);
-  assert.equal(highSn136.spotPrice, 1.5);
-  assert.equal(highSn136.emaPrice, 1);
+  const highTarget = applyAlphaPriceScenario(SUBNETS, youngSubnet.netuid, 1.5, "converge");
+  const highYoung = highTarget.find((subnet) => subnet.netuid === youngSubnet.netuid);
+  assert.equal(highYoung.spotPrice, 1.5);
+  assert.equal(highYoung.emaPrice, 1);
 
   // Works on zero-EMA startup slots (SN109) when combined with simulated enablement.
   const sn109 = INACTIVE_SUBNETS.find((subnet) => subnet.netuid === 109);
@@ -702,23 +780,23 @@ test("EMA convergence mode sets steady-state EMA (capped at 1.0), lifts young-su
 
   // Feeding converged target price & TAO inflow into projectRootPropMaturity unlocks buyback crossover & faster maturity.
   const baseProj = projectRootPropMaturity({
-    currentAlpha: sn136.totalAlpha,
-    currentRootProportion: sn136.rootProportion,
+    currentAlpha: youngSubnet.totalAlpha,
+    currentRootProportion: youngSubnet.rootProportion,
     rootStakeWeight: x,
     taoPerBlock: baseShare * 0.5,
-    spotPrice: sn136.spotPrice,
-    minerShare: resolveMinerShare(sn136.minerShare),
-    minerBurn: sn136.minerBurned,
+    spotPrice: youngSubnet.spotPrice,
+    minerShare: resolveMinerShare(youngSubnet.minerShare),
+    minerBurn: youngSubnet.minerBurned,
     targetRootProportion: 0.25,
   });
   const pumpedProj = projectRootPropMaturity({
-    currentAlpha: convergedSn136.totalAlpha,
-    currentRootProportion: convergedSn136.rootProportion,
+    currentAlpha: convergedYoung.totalAlpha,
+    currentRootProportion: convergedYoung.rootProportion,
     rootStakeWeight: x,
     taoPerBlock: convergedShare * 0.5,
-    spotPrice: convergedSn136.spotPrice,
-    minerShare: resolveMinerShare(convergedSn136.minerShare),
-    minerBurn: convergedSn136.minerBurned,
+    spotPrice: convergedYoung.spotPrice,
+    minerShare: resolveMinerShare(convergedYoung.minerShare),
+    minerBurn: convergedYoung.minerBurned,
     targetRootProportion: 0.25,
   });
   assert.ok(pumpedProj.buybackCrossoverRootProp !== null && pumpedProj.buybackCrossoverRootProp > 0.15);
