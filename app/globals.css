@@ -376,7 +376,8 @@ a { color: inherit; }
 .selector-band.is-primary-selector select { border-width: 2px; font-weight: 800; }
 .selector-band.is-secondary-selector { padding: 14px 18px; border: 1px dashed rgba(18,18,18,.35); background: rgba(18,18,18,.025); }
 .selector-band.is-secondary-selector select { border-color: rgba(18,18,18,.45); font-weight: 600; color: #44413a; }
-.selector-band.flow-gate-band { flex-direction: column; align-items: stretch; gap: 14px; }
+.selector-band.flow-gate-band { display: grid; gap: 14px; }
+.selector-band.flow-gate-band > div { flex: none; }
 .selector-band.flow-gate-band.is-flow-active { border-style: solid; border-width: 2px; border-color: var(--ink); background: rgba(255,255,255,.52); box-shadow: 6px 6px 0 var(--blue); }
 .gate-top-row { display: flex; justify-content: space-between; align-items: end; gap: 24px; }
 .gate-top-row > div { min-width: 0; flex: 1 1 320px; }
@@ -390,8 +391,9 @@ a { color: inherit; }
 .v509-flow-summary code { color: var(--blue); font-weight: 700; }
 .v509-flow-controls { display: grid; gap: 14px; padding-top: 12px; border-top: 1px solid rgba(18,18,18,.15); }
 .v509-controls-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
-.v509-control-cell { display: grid; align-content: start; gap: 7px; padding: 10px 12px; border: 1px solid rgba(18,18,18,.18); background: rgba(255,255,255,.45); }
-.v509-control-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font: 700 .64rem/1.25 monospace; text-transform: uppercase; letter-spacing: .05em; color: #545149; }
+.v509-control-cell { display: grid; align-content: start; gap: 8px; padding: 11px 12px; border: 1px solid rgba(18,18,18,.18); background: rgba(255,255,255,.45); }
+.v509-control-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 10px; font: 700 .64rem/1.25 monospace; text-transform: uppercase; letter-spacing: .05em; color: #545149; }
+.v509-control-top code { text-transform: none; }
 .v509-control-top strong { color: var(--ink); font-size: .74rem; text-transform: none; letter-spacing: 0; }
 .v509-control-cell input[type="range"] { width: 100%; accent-color: var(--blue); }
 .v509-control-cell small { font: .6rem/1.4 monospace; color: #5f5c54; }

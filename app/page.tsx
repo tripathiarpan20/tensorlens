@@ -2084,7 +2084,7 @@ export default function Home() {
             {disabledSubnets.length > 0
               ? `, ${disabledSubnets.length} emissions off / for sale`
               : " · connect a TaoStats key to also load live emission-disabled & startup subnets for sale"}
-            ); under v505, TAO shares come purely from EMA price and the θ gate (pre-v505 also scaled by 1 − MinerBurned).
+            ); under v505–v509, TAO shares combine matured EMA price, the θ price gate, and the credited-flow rank gate (pre-v505 also scaled by 1 − MinerBurned).
           </p>
           <div className="subnet-filter-row" role="group" aria-label="Filter and sort subnets">
             <button
@@ -3550,7 +3550,7 @@ export default function Home() {
                           ? hasTaoShareOverride
                             ? `Hypothetical TAO jump active: ${sharePercent.toFixed(3)}% vs ${derivedSharePercent.toFixed(3)}% EMA-derived${impliedOverrideEma ? ` (implies ~${impliedOverrideEma.emaPrice.toFixed(4)} τ EMA${impliedOverrideEma.cappedByProtocol ? ", above 1.0 τ cap" : ""})` : ""}. Miner burn affects miner sell only (${compactTao(totalTaoPerDay)}/d TAO · ${compactTao(minerLiquidationTaoPerDay)}/d miner sell).`
                             : `Hypothetical TAO emission unlocked — slide to test a TAO share jump above or below ${derivedSharePercent.toFixed(3)}% EMA-derived.`
-                          : `Decoupled (v505; pre-v505 linked burn → TAO): miner burn cuts miner sell only; TAO emission stays locked to EMA + θ unless hypothetical jump is enabled (${compactTao(totalTaoPerDay)}/d TAO · ${compactTao(minerLiquidationTaoPerDay)}/d miner sell).`}
+                          : `Decoupled (v505; pre-v505 linked burn → TAO): miner burn cuts miner sell only; TAO emission stays locked to EMA + θ + v509 Flow #${gatePassInfo.flowRank ?? "—"} unless hypothetical jump is enabled (${compactTao(totalTaoPerDay)}/d TAO · ${compactTao(minerLiquidationTaoPerDay)}/d miner sell).`}
                   </p>
                 </div>
 
@@ -3960,7 +3960,7 @@ export default function Home() {
           </div>
 
           <p className="v509-flow-summary">
-            Active 3-stage pipeline: <code>wᵢ = matured_priceᵢ × price_gate × flow_gate</code> · SN{selectedSubnet.netuid} {gatePassInfo.flowRank !== null ? <>ranks <strong>#{gatePassInfo.flowRank}/{gatePassInfo.totalFlowRanked}</strong></> : "is unranked"} (credited {compactSignedTao(gatePassInfo.creditedTao)}{gatePassInfo.flowFromReplay ? `, ${FLOW_REPLAY_CAPTURE} replay #${FLOW_REPLAY_BLOCK.toLocaleString()}` : ", live"}) · price-only {(priceOnlyTaoShare * 100).toFixed(2)}% → modeled <strong>{(derivedTaoShare * 100).toFixed(2)}%</strong>.
+            Active 3-stage pipeline: <code>wᵢ = matured_priceᵢ × price_gate × flow_gate</code> · SN{selectedSubnet.netuid} {gatePassInfo.flowRank !== null ? <>ranks <strong>#{gatePassInfo.flowRank}/{gatePassInfo.totalFlowRanked}</strong></> : "is unranked"} (credited {compactSignedTao(gatePassInfo.creditedTao)}{gatePassInfo.flowFromReplay ? `, ${FLOW_REPLAY_CAPTURE} replay #${FLOW_REPLAY_BLOCK.toLocaleString()}` : ", live"}) · price-only {(priceOnlyTaoShare * 100).toFixed(2)}% → modeled <strong>{(derivedTaoShare * 100).toFixed(2)}%</strong>. Drivers: TAO sequestration (60d decay / 30d maturity), short countervoting, conviction locks, and immediate Gamma revenue credit (on-chain V509 records accumulators now while governance tunes parameters).
           </p>
 
           <div id="v509-flow-controls" className="v509-flow-controls">
