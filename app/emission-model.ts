@@ -909,6 +909,8 @@ export type RootPropMaturityProjection = {
   poolTaxDelayDays: number | null;
   buybackCrossoverRootProp: number | null;
   buybackCrossoverDays: number | null;
+  netPositiveRootProp: number | null;
+  netPositiveViaHalving: boolean;
   netPositiveDays: number | null;
   currentLpTaoPerDay: number;
   currentChainBuyTaoPerDay: number;
@@ -1286,6 +1288,7 @@ function simulateMaturityTrajectory(params: {
   );
   let buybackCrossoverDays: number | null = null;
   let netPositiveDays: number | null = null;
+  let netPositiveCrossingRootProp: number | null = null;
 
   let alpha = Math.max(0, startAlpha);
   let poolAlpha = Math.min(alpha, Math.max(0, startPoolAlpha));
@@ -1389,6 +1392,7 @@ function simulateMaturityTrajectory(params: {
       const span = nextState.netBuyTaoPerDay - prevState.netBuyTaoPerDay;
       const frac = span > 1e-12 ? clamp((0 - prevState.netBuyTaoPerDay) / span, 0, 1) : 1;
       netPositiveDays = day - 1 + frac;
+      netPositiveCrossingRootProp = prevState.rp + (nextState.rp - prevState.rp) * frac;
     }
 
     alphaOut = nextAlphaOut;
@@ -1402,7 +1406,7 @@ function simulateMaturityTrajectory(params: {
 
     const allResolved = day >= horizonDays
       && [...targetCrossings.values()].every((value) => value !== null)
-      && (taoPerBlock <= 0 || buybackCrossoverDays !== null);
+      && (regime === "alpha-out-only" || taoPerBlock <= 0 || (buybackCrossoverDays !== null && netPositiveDays !== null));
     if (allResolved || nextAlpha >= MAX_ALPHA_SUPPLY) break;
   }
 
@@ -1411,6 +1415,7 @@ function simulateMaturityTrajectory(params: {
     targetCrossings,
     buybackCrossoverDays,
     netPositiveDays,
+    netPositiveCrossingRootProp,
   };
 }
 
@@ -1580,6 +1585,27 @@ export function projectRootPropMaturity(params: {
     ? clamp(safeTaoPerBlock / (safeSpotPrice * currentAlphaRate), 0, 1)
     : null;
 
+  let netPositiveRootProp: number | null = null;
+  let netPositiveViaHalving = false;
+  if (regime !== "alpha-out-only" && safeTaoPerBlock > 0 && safeSpotPrice > 0 && currentAlphaRate > 0) {
+    const sellFrac = safeMinerShare * (1 - safeMinerBurn) + safeGammaShare;
+    const analyticalNetPos = safeTaoPerBlock / (safeSpotPrice * currentAlphaRate) - sellFrac;
+    if (analyticalNetPos >= 1) {
+      netPositiveRootProp = 1;
+    } else if (analyticalNetPos > 0) {
+      const alphaAtAnalytical = alphaForRootProportion(analyticalNetPos, effectiveRootStakeWeight);
+      if (alphaAtAnalytical < nextAlphaHalvingThreshold(currentAlpha) && alphaAtAnalytical < MAX_ALPHA_SUPPLY) {
+        netPositiveRootProp = analyticalNetPos;
+      } else if (primary.netPositiveCrossingRootProp !== null) {
+        netPositiveRootProp = primary.netPositiveCrossingRootProp;
+        netPositiveViaHalving = true;
+      }
+    } else if (primary.netPositiveCrossingRootProp !== null) {
+      netPositiveRootProp = primary.netPositiveCrossingRootProp;
+      netPositiveViaHalving = true;
+    }
+  }
+
   const currentState = primary.series[0];
   const targetAlphaAtRp = Math.max(currentAlpha, targetAlpha);
   const targetState = evaluateMaturityState(
@@ -1650,6 +1676,8 @@ export function projectRootPropMaturity(params: {
     poolTaxDelayDays,
     buybackCrossoverRootProp,
     buybackCrossoverDays: primary.buybackCrossoverDays,
+    netPositiveRootProp,
+    netPositiveViaHalving,
     netPositiveDays: primary.netPositiveDays,
     currentLpTaoPerDay: currentState.lpTaoPerDay,
     currentChainBuyTaoPerDay: currentState.chainBuyTaoPerDay,

@@ -386,12 +386,13 @@ function MaturityTrajectoryCanvas({
       ctx.fillText(`TARGET ${(projection.targetRootProportion * 100).toFixed(1)}%`, pad.left + plotW - 6, targetY - 4);
 
       // Buyback crossover threshold line
+      let buyY: number | null = null;
       if (
         projection.buybackCrossoverRootProp !== null
         && projection.buybackCrossoverRootProp > 0.02
         && projection.buybackCrossoverRootProp < 0.98
       ) {
-        const buyY = yForValue(projection.buybackCrossoverRootProp);
+        buyY = yForValue(projection.buybackCrossoverRootProp);
         ctx.save();
         ctx.setLineDash([4, 4]);
         ctx.strokeStyle = "rgba(255,159,67,.7)";
@@ -405,9 +406,41 @@ function MaturityTrajectoryCanvas({
         ctx.textAlign = "left";
         ctx.textBaseline = buyY < pad.top + 20 ? "top" : "bottom";
         ctx.fillText(
-          `BUYBACKS ON < ${(projection.buybackCrossoverRootProp * 100).toFixed(1)}%`,
+          `GROSS CHAIN BUYS < ${(projection.buybackCrossoverRootProp * 100).toFixed(1)}%`,
           pad.left + 8,
           buyY < pad.top + 20 ? buyY + 4 : buyY - 4,
+        );
+      }
+
+      // Net-profit (net buybacks > miner + gamma sell) threshold line (assuming constant α price)
+      if (
+        projection.netPositiveRootProp !== null
+        && projection.netPositiveRootProp > 0.01
+        && projection.netPositiveRootProp < 0.98
+      ) {
+        const netY = yForValue(projection.netPositiveRootProp);
+        ctx.save();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = "rgba(22,199,132,.85)";
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.moveTo(pad.left, netY);
+        ctx.lineTo(pad.left + plotW, netY);
+        ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle = "#16c784";
+        ctx.textAlign = "left";
+        const buyNearTop = buyY !== null && buyY < pad.top + 20;
+        const nearBuy = buyY !== null && Math.abs(netY - buyY) < 18;
+        const placeBelow = netY < pad.top + 20 || nearBuy;
+        const netLabelY = placeBelow
+          ? (buyNearTop && nearBuy ? buyY + 18 : netY + 4)
+          : netY - 4;
+        ctx.textBaseline = placeBelow ? "top" : "bottom";
+        ctx.fillText(
+          `NET PROFIT < ${(projection.netPositiveRootProp * 100).toFixed(1)}%${projection.netPositiveViaHalving ? " (HALVING)" : ""}`,
+          pad.left + 8,
+          netLabelY,
         );
       }
 
@@ -446,6 +479,26 @@ function MaturityTrajectoryCanvas({
         ctx.beginPath();
         ctx.arc(cx, cy, 10, 0, Math.PI * 2);
         ctx.strokeStyle = "rgba(255,159,67,.75)";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+
+      // Highlight net-profit (net buy > sell) crossover dot
+      if (
+        projection.netPositiveDays !== null
+        && projection.netPositiveDays > 0
+        && projection.netPositiveDays <= horizonDays
+        && projection.netPositiveRootProp !== null
+      ) {
+        const nx = xForDay(projection.netPositiveDays);
+        const ny = yForValue(projection.netPositiveRootProp);
+        ctx.beginPath();
+        ctx.arc(nx, ny, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = "#16c784";
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(nx, ny, 10, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(22,199,132,.8)";
         ctx.lineWidth = 1.2;
         ctx.stroke();
       }
@@ -569,7 +622,7 @@ function MaturityTrajectoryCanvas({
         role="img"
         tabIndex={0}
         aria-label={chartMode === "root-prop"
-          ? "Projected root proportion decay trajectory over time with alpha-out baseline, target maturity threshold, and buyback crossover line."
+          ? "Projected root proportion decay trajectory over time with alpha-out baseline, target maturity threshold, gross chain-buy (LP cap binding) threshold line, and net-profit (net buy greater than sell) line assuming constant alpha price."
           : "Projected daily LP TAO ceiling versus gross chain-buy TAO and miner liquidation over subnet maturity."}
         onPointerDown={(event) => {
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -610,7 +663,8 @@ function MaturityTrajectoryCanvas({
             <span className="legend-swatch is-pink" /> Projected root_prop
             <span className="legend-swatch is-dashed" /> α_out only
             <span className="legend-swatch is-acid" /> Target
-            <span className="legend-swatch is-orange" /> Buybacks on
+            <span className="legend-swatch is-orange" /> Gross chain buys (LP cap binds)
+            <span className="legend-swatch is-emerald" /> Net profit (buy &gt; sell)
           </>
         ) : regime === "alpha-out-only" ? (
           <>
@@ -3337,17 +3391,21 @@ export default function Home() {
               </small>
             </article>
             <article>
-              <span>BUYBACK CROSSOVER</span>
-              <b className={maturityRegime !== "alpha-out-only" && maturityProjection.buybackCrossoverDays === 0 ? "is-pos" : ""}>
+              <span>CHAIN BUYS &amp; NET PROFIT</span>
+              <b className={maturityRegime !== "alpha-out-only" && maturityProjection.netPositiveDays === 0 ? "is-pos" : ""}>
                 {maturityRegime === "alpha-out-only"
                   ? "0% TAO (α_out only)"
                   : emissionsCurrentlyOff
                     ? "Emissions off"
-                    : maturityProjection.buybackCrossoverDays === 0
-                      ? "Active now"
-                      : maturityProjection.buybackCrossoverDays !== null
-                        ? formatMaturityEta(maturityProjection.buybackCrossoverDays)
-                        : "No TAO cap cross"}
+                    : maturityProjection.netPositiveDays === 0
+                      ? "Net profit now"
+                      : maturityProjection.netPositiveDays !== null
+                        ? `Profit in ${formatMaturityEta(maturityProjection.netPositiveDays)}`
+                        : maturityProjection.buybackCrossoverDays === 0
+                          ? "Gross chain buys on"
+                          : maturityProjection.buybackCrossoverDays !== null
+                            ? `Gross buys in ${formatMaturityEta(maturityProjection.buybackCrossoverDays)}`
+                            : "No TAO cap cross"}
               </b>
               <small>
                 {maturityRegime === "alpha-out-only"
@@ -3355,7 +3413,9 @@ export default function Home() {
                   : emissionsCurrentlyOff
                     ? "Enable preview above to model live TAO cap crossover"
                     : maturityProjection.buybackCrossoverRootProp !== null
-                      ? `Cap binds below ${(maturityProjection.buybackCrossoverRootProp * 100).toFixed(1)}% root_prop`
+                      ? maturityProjection.netPositiveRootProp !== null
+                        ? `Gross chain buys < ${(maturityProjection.buybackCrossoverRootProp * 100).toFixed(1)}% · Net profit < ${(maturityProjection.netPositiveRootProp * 100).toFixed(1)}%${maturityProjection.netPositiveViaHalving ? " (at halving)" : ""} · assumes α price stays ${selectedSubnet.spotPrice.toFixed(4)} τ`
+                        : `Gross chain buys < ${(maturityProjection.buybackCrossoverRootProp * 100).toFixed(1)}% · Net profit not reached while α price stays ${selectedSubnet.spotPrice.toFixed(4)} τ`
                       : "Requires positive TAO emission and spot price"}
               </small>
             </article>
@@ -3379,7 +3439,7 @@ export default function Home() {
               <div>
                 <span className="section-index">M1</span>
                 <h2>Root proportion maturity trajectory</h2>
-                <p>root_prop(t) = (root_tao × 0.18) ÷ (root_tao × 0.18 + α_issuance(t)) · halving-aware daily model</p>
+                <p>root_prop(t) = (root_tao × 0.18) ÷ (root_tao × 0.18 + α_issuance(t)) · halving-aware daily model · assumes α price remains constant at {selectedSubnet.spotPrice.toFixed(4)} τ/α</p>
               </div>
               <div className="maturity-chart-toggle" role="group" aria-label="Maturity chart view">
                 <button
@@ -3549,6 +3609,9 @@ export default function Home() {
                       : maturityRegime === "max-cap"
                         ? "Max cap (protocol speed limit): assumes TAO inflow saturates the LP cap every block (α_in = root_prop × α_rate, up to ~2 α/blk early). No owner action can mature root_prop faster than this."
                         : "α_out only (0% TAO emission): zero pool injection (α_in = 0). Corresponds to sitting far below the θ gate or having emissions disabled — only α_out (1 α/blk × (1 − recycle)) grows alpha_issuance. (Pre-v505, 100% MinerBurned also drove TAO to 0%; under v505, burn no longer cuts TAO share.)"}
+                  </p>
+                  <p className="maturity-field-hint maturity-price-assumption">
+                    Assumes α price remains the same ({selectedSubnet.spotPrice.toFixed(4)} τ/α) across the timeline; use <strong>Model target alpha price</strong> above to test a higher or lower sustained price.
                   </p>
                 </div>
 

@@ -562,6 +562,12 @@ test("root prop maturity projection models decay, buyback crossover, regime orde
   // Buyback crossover threshold is tao_in / spot = (123.72/7200) / 0.0283 ≈ 60.7% root_prop.
   assert.ok(active.buybackCrossoverRootProp > 0.60 && active.buybackCrossoverRootProp < 0.62);
   assert.ok(active.buybackCrossoverDays !== null && active.buybackCrossoverDays > 0);
+  // Net-profit threshold (net buybacks > miner sell at constant spot price):
+  // buybackCrossoverRootProp - minerShare * (1 - minerBurn) ≈ 60.7% - 41% ≈ 19.7% root_prop.
+  assert.ok(active.netPositiveRootProp !== null);
+  assert.ok(Math.abs(active.netPositiveRootProp - (active.buybackCrossoverRootProp - 0.41)) < 1e-6);
+  assert.equal(active.netPositiveViaHalving, false);
+  assert.ok(active.netPositiveDays !== null && active.netPositiveDays > active.buybackCrossoverDays);
   assert.equal(active.currentChainBuyTaoPerDay, 0);
   assert.ok(active.targetChainBuyTaoPerDay > 90);
   assert.ok(active.targetLpTaoPerDay < active.currentLpTaoPerDay);
@@ -576,7 +582,28 @@ test("root prop maturity projection models decay, buyback crossover, regime orde
   assert.equal(alphaOut.currentChainBuyTaoPerDay, 0);
   assert.equal(alphaOut.targetChainBuyTaoPerDay, 0);
   assert.equal(alphaOut.buybackCrossoverRootProp, null);
+  assert.equal(alphaOut.netPositiveRootProp, null);
+  assert.equal(alphaOut.netPositiveDays, null);
   assert.ok(alphaOut.series[0].lpCeilingTaoPerDay > alphaOut.series.at(-1).lpCeilingTaoPerDay);
+
+  // Outgoing Gamma reduces netPositiveRootProp 1-for-1 (more sell pressure to overcome at constant α price).
+  const withGamma = projectRootPropMaturity({ ...baseParams, regime: "active", gammaShare: 0.10 });
+  assert.ok(withGamma.netPositiveRootProp !== null);
+  assert.ok(Math.abs(withGamma.netPositiveRootProp - (active.netPositiveRootProp - 0.10)) < 1e-6);
+  assert.equal(withGamma.netPositiveViaHalving, false);
+
+  // Halving-assisted net-profit crossover: pre-halving tao/spot (0.35) < minerShare (0.41), so net buybacks
+  // only overtake miner sell once α_rate halves at 10.5M alpha (~8.8% root_prop).
+  const halvingNetProfit = projectRootPropMaturity({
+    ...baseParams,
+    taoPerBlock: 0.35 * baseParams.spotPrice,
+    regime: "active",
+    horizonDays: 365,
+  });
+  assert.equal(halvingNetProfit.netPositiveViaHalving, true);
+  assert.ok(halvingNetProfit.netPositiveRootProp !== null);
+  assert.ok(halvingNetProfit.netPositiveRootProp > 0.05 && halvingNetProfit.netPositiveRootProp < 0.12);
+  assert.ok(halvingNetProfit.netPositiveDays !== null && halvingNetProfit.netPositiveDays > 365);
 
   // Gate pass-through cleanly separates subnets above vs below the rank-48 theta gate.
   const gateBar = deriveRankGateBar(SUBNETS, 48);
