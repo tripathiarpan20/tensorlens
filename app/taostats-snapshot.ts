@@ -1,4 +1,8 @@
-import { MINER_FRACTION, SUBNETS as FALLBACK_SUBNETS } from "./emission-data.ts";
+import {
+  MINER_FRACTION,
+  SUBNETS as FALLBACK_SUBNETS,
+  V509_FLOW_REPLAY,
+} from "./emission-data.ts";
 import {
   deriveRankGateBar,
   resolveMinerShare,
@@ -93,6 +97,15 @@ function optionalPerToken(value: unknown) {
   return num !== null && num >= 0 ? num / 1_000_000_000 : null;
 }
 
+function optionalSignedTao(value: unknown) {
+  const num = optionalFinite(value);
+  if (num === null) return null;
+  const isIntegerLike = typeof value === "string"
+    ? /^-?\d+$/.test(value.trim())
+    : Number.isInteger(num);
+  return isIntegerLike && Math.abs(num) >= 1_000_000 ? num / 1_000_000_000 : num;
+}
+
 function fromI96F32(value: unknown) {
   return finite(value) / I96F32_SCALE;
 }
@@ -149,13 +162,34 @@ export function buildLiveSnapshot(payload: TaoStatsSnapshotPayload): LiveSnapsho
     const protocolAlpha = optionalPerToken(pool.subnet_protocol_alpha);
     const ownerColdkey = optionalString(row.owner);
     const ownerHotkey = optionalString(row.owner_hotkey);
+    const totalTao = perToken(pool.tao_in_pool ?? pool.total_tao);
+    const liveCreditedFlow = optionalSignedTao(
+      row.credited_flow ?? pool.credited_flow ?? row.credited_tao ?? pool.credited_tao,
+    );
+    const liveUnmaturedFlow = optionalSignedTao(
+      row.unmatured_flow ?? pool.unmatured_flow ?? row.pending_tao ?? pool.pending_tao,
+    );
+    const livePendingFraction = optionalFinite(
+      row.pending_flow_fraction ?? pool.pending_flow_fraction,
+    );
+    const replayFlow = V509_FLOW_REPLAY[id];
+    const resolvedCreditedFlow = liveCreditedFlow ?? replayFlow?.creditedTao;
+    const resolvedPendingFraction = livePendingFraction !== null
+      ? Math.min(1, Math.max(0, livePendingFraction))
+      : liveUnmaturedFlow !== null && liveUnmaturedFlow >= 0 && totalTao > 0
+        ? Math.min(1, Math.max(0, liveUnmaturedFlow / totalTao))
+        : replayFlow?.pendingFraction;
+    const flowFromReplay = liveCreditedFlow === null
+      && liveUnmaturedFlow === null
+      && livePendingFraction === null
+      && Boolean(replayFlow);
     return {
       netuid: id,
       name,
       spotPrice: Math.max(0, finite(pool.price)),
       rootProportion: rawRootProp !== null ? Math.min(1, Math.max(0, rawRootProp)) : (totalAlpha <= 0 ? 1 : 0),
       totalAlpha,
-      totalTao: perToken(pool.tao_in_pool ?? pool.total_tao),
+      totalTao,
       emissionEnabled: eligible && pool.subnet_emission_enabled === true,
       emaPrice: moving ? Math.max(0, fromI96F32(moving.moving_price)) : 0,
       minerBurned: Math.min(1, Math.max(0, finite(row.incentive_burn))),
@@ -181,6 +215,9 @@ export function buildLiveSnapshot(payload: TaoStatsSnapshotPayload): LiveSnapsho
       ...(alphaOut !== null ? { alphaOut } : {}),
       ...(alphaInPool !== null ? { alphaInPool } : {}),
       ...(protocolAlpha !== null ? { protocolAlpha } : {}),
+      ...(typeof resolvedCreditedFlow === "number" ? { creditedFlowTao: resolvedCreditedFlow } : {}),
+      ...(typeof resolvedPendingFraction === "number" ? { pendingFlowFraction: resolvedPendingFraction } : {}),
+      flowFromReplay,
       emissionEligible: eligible,
       emaFromReference: false,
     };

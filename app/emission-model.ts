@@ -1,4 +1,10 @@
-import { MINER_FRACTION, type SubnetPoint } from "./emission-data.ts";
+import {
+  FLOW_GATE_DEFAULT_MIDPOINT,
+  FLOW_GATE_DEFAULT_TEMPERATURE,
+  MINER_FRACTION,
+  V509_FLOW_REPLAY,
+  type SubnetPoint,
+} from "./emission-data.ts";
 
 export type EmissionWeightSlot = "burn" | "recycle" | "owner" | "validator" | "miner" | "gamma";
 
@@ -586,36 +592,241 @@ export function alphaEmissionRate(totalAlpha: number) {
   return rate;
 }
 
+export type FlowRankMode = "v600-sqrt-pool" | "v509-raw-tao";
+
+export type FlowGateOptions = {
+  priceGateEnabled?: boolean;
+  flowGateEnabled?: boolean;
+  flowGateMidpoint?: number;
+  flowGateTemperature?: number;
+  maturityLambda?: number;
+  flowRankMode?: FlowRankMode;
+  selectedFlowRankOverride?: number | null;
+  selectedPendingFractionOverride?: number | null;
+};
+
+export const FLOW_DECAY_DAYS = 60;
+export const FLOW_MATURITY_DAYS = 30;
+export const DEFAULT_FLOW_GATE_TEMPERATURE = FLOW_GATE_DEFAULT_TEMPERATURE;
+export const DEFAULT_FLOW_GATE_MIDPOINT = FLOW_GATE_DEFAULT_MIDPOINT;
+
+export function resolveSubnetFlowInputs(
+  subnet: Pick<SubnetPoint, "netuid" | "creditedFlowTao" | "pendingFlowFraction" | "flowFromReplay">,
+) {
+  const replay = V509_FLOW_REPLAY[subnet.netuid];
+  const hasExplicitCredited = typeof subnet.creditedFlowTao === "number" && Number.isFinite(subnet.creditedFlowTao);
+  const hasExplicitPending = typeof subnet.pendingFlowFraction === "number" && Number.isFinite(subnet.pendingFlowFraction);
+  const creditedTao = hasExplicitCredited ? subnet.creditedFlowTao! : (replay?.creditedTao ?? 0);
+  const pendingFraction = clamp(
+    hasExplicitPending ? subnet.pendingFlowFraction! : (replay?.pendingFraction ?? 0),
+    0,
+    1,
+  );
+  const flowFromReplay = typeof subnet.flowFromReplay === "boolean"
+    ? subnet.flowFromReplay
+    : (!hasExplicitCredited && !hasExplicitPending && Boolean(replay));
+  return { creditedTao, pendingFraction, flowFromReplay };
+}
+
+export function resolveMaturedPrice(
+  subnet: Pick<SubnetPoint, "netuid" | "emaPrice" | "creditedFlowTao" | "pendingFlowFraction" | "flowFromReplay">,
+  maturityLambda = 0,
+  pendingFractionOverride?: number | null,
+) {
+  const movingPrice = Math.max(0, Number.isFinite(subnet.emaPrice) ? subnet.emaPrice : 0);
+  const lambda = clamp(Number.isFinite(maturityLambda) ? maturityLambda : 0, 0, 1);
+  const flow = resolveSubnetFlowInputs(subnet);
+  const pendingFraction = typeof pendingFractionOverride === "number" && Number.isFinite(pendingFractionOverride)
+    ? clamp(pendingFractionOverride, 0, 1)
+    : flow.pendingFraction;
+  const maturedPrice = lambda > 0
+    ? movingPrice * Math.max(0, 1 - lambda * pendingFraction)
+    : movingPrice;
+  return {
+    movingPrice,
+    pendingFraction,
+    maturedPrice,
+    creditedTao: flow.creditedTao,
+    flowFromReplay: flow.flowFromReplay,
+  };
+}
+
+export function calculateFlowRankingScore(
+  creditedTao: number,
+  poolTao: number,
+  mode: FlowRankMode = "v600-sqrt-pool",
+) {
+  const safeFlow = Number.isFinite(creditedTao) ? creditedTao : 0;
+  if (mode === "v509-raw-tao") return safeFlow;
+  const safePool = Number.isFinite(poolTao) ? poolTao : 0;
+  if (safePool <= 0) {
+    if (safeFlow > 0) return Number.POSITIVE_INFINITY;
+    if (safeFlow < 0) return Number.NEGATIVE_INFINITY;
+    return 0;
+  }
+  return safeFlow / Math.sqrt(safePool);
+}
+
+export function calculateFlowGatePassThrough(
+  flowRank: number,
+  midpoint = DEFAULT_FLOW_GATE_MIDPOINT,
+  temperature = DEFAULT_FLOW_GATE_TEMPERATURE,
+) {
+  const safeTemp = Math.max(0.1, Number.isFinite(temperature) ? temperature : DEFAULT_FLOW_GATE_TEMPERATURE);
+  const safeMidpoint = Math.max(1, Number.isFinite(midpoint) ? midpoint : DEFAULT_FLOW_GATE_MIDPOINT);
+  const exponent = (flowRank - safeMidpoint) / safeTemp;
+  if (exponent > 60) return 0;
+  if (exponent < -60) return 1;
+  return 1 / (1 + Math.exp(exponent));
+}
+
+// Release 509 credited-flow curve for a single ordinary purchase after t days
+// (60-day decay clock FlowDecayRate = 432,000 blocks, 30-day maturity FlowMaturityRate = 216,000 blocks).
+export function calculateCreditedFlowAfterDays(taoSpent: number, days: number) {
+  const safeTao = Math.max(0, Number.isFinite(taoSpent) ? taoSpent : 0);
+  const safeDays = Math.max(0, Number.isFinite(days) ? days : 0);
+  return safeTao * Math.exp(-safeDays / FLOW_DECAY_DAYS) * (1 - Math.exp(-safeDays / FLOW_MATURITY_DAYS));
+}
+
+function evaluateEmissionPipeline(
+  subnets: SubnetPoint[],
+  gateBar: number,
+  gateExponent: number,
+  selectedNetuid: number,
+  flowOptions?: FlowGateOptions,
+) {
+  const priceGateEnabled = flowOptions?.priceGateEnabled !== false && gateBar > 0;
+  const flowGateEnabled = flowOptions?.flowGateEnabled === true;
+  const maturityLambda = clamp(
+    Number.isFinite(flowOptions?.maturityLambda) ? flowOptions!.maturityLambda! : 0,
+    0,
+    1,
+  );
+  const flowRankMode: FlowRankMode = flowOptions?.flowRankMode ?? "v600-sqrt-pool";
+  const flowMidpoint = Math.max(
+    1,
+    Number.isFinite(flowOptions?.flowGateMidpoint)
+      ? flowOptions!.flowGateMidpoint!
+      : DEFAULT_FLOW_GATE_MIDPOINT,
+  );
+  const flowTemperature = Math.max(
+    0.1,
+    Number.isFinite(flowOptions?.flowGateTemperature)
+      ? flowOptions!.flowGateTemperature!
+      : DEFAULT_FLOW_GATE_TEMPERATURE,
+  );
+
+  const stage1 = subnets.map((subnet) => {
+    const pendingOverride = subnet.netuid === selectedNetuid
+      ? flowOptions?.selectedPendingFractionOverride
+      : null;
+    const resolved = resolveMaturedPrice(subnet, maturityLambda, pendingOverride);
+    const rankingScore = calculateFlowRankingScore(resolved.creditedTao, subnet.totalTao, flowRankMode);
+    return {
+      subnet,
+      ...resolved,
+      rankingScore,
+    };
+  });
+
+  const maturedTotal = stage1.reduce((sum, item) => sum + item.maturedPrice, 0);
+  const stage2 = stage1.map((item) => {
+    const priceShare = maturedTotal > 0 ? item.maturedPrice / maturedTotal : 0;
+    const priceGate = priceShare > 0
+      ? priceGateEnabled
+        ? 1 / (1 + Math.pow(gateBar / priceShare, gateExponent))
+        : 1
+      : 0;
+    const priceWeight = priceShare * priceGate;
+    return {
+      ...item,
+      priceShare,
+      priceGate,
+      priceWeight,
+    };
+  });
+
+  // Stage 3: rank enabled subnets with positive post-price-gate weight by credited flow score.
+  const rankCandidates = stage2
+    .filter((item) => item.subnet.emissionEnabled && item.priceWeight > 0)
+    .sort((a, b) => {
+      if (a.rankingScore !== b.rankingScore) return b.rankingScore - a.rankingScore;
+      return a.subnet.netuid - b.subnet.netuid;
+    });
+
+  const rankOverride = flowOptions?.selectedFlowRankOverride;
+  if (
+    typeof rankOverride === "number"
+    && Number.isFinite(rankOverride)
+    && rankCandidates.length > 0
+  ) {
+    const currentIndex = rankCandidates.findIndex((item) => item.subnet.netuid === selectedNetuid);
+    if (currentIndex >= 0) {
+      const targetIndex = Math.min(rankCandidates.length - 1, Math.max(0, Math.round(rankOverride) - 1));
+      if (targetIndex !== currentIndex) {
+        const [moved] = rankCandidates.splice(currentIndex, 1);
+        rankCandidates.splice(targetIndex, 0, moved);
+      }
+    }
+  }
+
+  const totalFlowRanked = rankCandidates.length;
+  const rankByNetuid = new Map<number, number>();
+  rankCandidates.forEach((item, index) => {
+    rankByNetuid.set(item.subnet.netuid, index + 1);
+  });
+
+  const stage3 = stage2.map((item) => {
+    const flowRank = rankByNetuid.get(item.subnet.netuid) ?? null;
+    const flowGate = flowGateEnabled
+      ? flowRank !== null
+        ? calculateFlowGatePassThrough(flowRank, flowMidpoint, flowTemperature)
+        : 0
+      : 1;
+    const combinedWeight = item.priceWeight * flowGate;
+    return {
+      ...item,
+      flowRank,
+      flowGate,
+      combinedWeight,
+    };
+  });
+
+  const gatedTotal = stage3.reduce((sum, item) => sum + item.combinedWeight, 0);
+  const normalized = stage3.map((item) => ({
+    ...item,
+    final: gatedTotal > 0 ? item.combinedWeight / gatedTotal : item.priceShare,
+  }));
+  const enabledTotal = normalized.reduce(
+    (sum, item) => sum + (item.subnet.emissionEnabled ? item.final : 0),
+    0,
+  );
+  const withShares = normalized.map((item) => ({
+    ...item,
+    emissionShare: item.subnet.emissionEnabled && enabledTotal > 0 ? item.final / enabledTotal : 0,
+  }));
+
+  return {
+    items: withShares,
+    totalFlowRanked,
+  };
+}
+
 export function calculateTaoShare(
   subnets: SubnetPoint[],
   gateBar: number,
   gateExponent: number,
   selectedNetuid: number,
   _selectedBurn = 0,
+  flowOptions?: FlowGateOptions,
 ) {
-  // Release 505: MinerBurned no longer scales inter-subnet TAO emission shares.
-  // Shares are derived purely from EMA-price demand, Hill-gated, then redistributed
-  // across emission-enabled subnets.
+  // Release 505+: MinerBurned no longer scales inter-subnet TAO emission shares.
+  // Release 509: Composable 3-stage pipeline: matured price (lambda), price gate,
+  // and optional credited-flow rank gate (off by default at v509 upgrade).
   void _selectedBurn;
-  const emaTotal = subnets.reduce((sum, subnet) => sum + Math.max(0, subnet.emaPrice), 0);
-  const gated = subnets.map((subnet) => {
-    const share = emaTotal > 0 ? Math.max(0, subnet.emaPrice) / emaTotal : 0;
-    const gate = share > 0 && gateBar > 0
-      ? 1 / (1 + Math.pow(gateBar / share, gateExponent))
-      : share > 0 ? 1 : 0;
-    return { subnet, share, gated: share * gate };
-  });
-  const gatedTotal = gated.reduce((sum, item) => sum + item.gated, 0);
-  const normalized = gated.map((item) => ({
-    ...item,
-    final: gatedTotal > 0 ? item.gated / gatedTotal : item.share,
-  }));
-  const enabledTotal = normalized.reduce(
-    (sum, item) => sum + (item.subnet.emissionEnabled ? item.final : 0),
-    0,
-  );
-  const selected = normalized.find((item) => item.subnet.netuid === selectedNetuid);
-  return selected?.subnet.emissionEnabled && enabledTotal > 0 ? selected.final / enabledTotal : 0;
+  const evaluated = evaluateEmissionPipeline(subnets, gateBar, gateExponent, selectedNetuid, flowOptions);
+  const selected = evaluated.items.find((item) => item.subnet.netuid === selectedNetuid);
+  return selected?.emissionShare ?? 0;
 }
 
 // Pre-v505 model (kept for explicit visual contrast on the 3D emission surfaces):
@@ -658,8 +869,8 @@ export function calculateLegacyPre505TaoShare(
   return selected?.subnet.emissionEnabled && enabledTotal > 0 ? selected.final / enabledTotal : 0;
 }
 
-// Solves for the selected subnet's EMA price that yields targetShare under v505
-// (holding other subnets' EMA prices and the fixed gate bar constant).
+// Solves for the selected subnet's EMA price that yields targetShare under v505–v509
+// (holding other subnets' EMA prices, flow settings, and the fixed gate bar constant).
 // Returns { emaPrice, cappedByProtocol } where cappedByProtocol is true if the
 // implied EMA exceeds Bittensor's 1.0 τ EMA spot-input ceiling.
 export function solveEmaForTaoShare(
@@ -668,6 +879,7 @@ export function solveEmaForTaoShare(
   gateExponent: number,
   netuid: number,
   targetShare: number,
+  flowOptions?: FlowGateOptions,
 ): { emaPrice: number; cappedByProtocol: boolean } | null {
   const selected = subnets.find((subnet) => subnet.netuid === netuid);
   if (!selected || !selected.emissionEnabled) return null;
@@ -679,6 +891,8 @@ export function solveEmaForTaoShare(
     gateBar,
     gateExponent,
     netuid,
+    0,
+    flowOptions,
   );
   if (targetShare >= 1 - 1e-9) return null;
   let low = 0;
@@ -702,28 +916,59 @@ export function calculateSubnetGatePassThrough(
   gateExponent: number,
   selectedNetuid: number,
   _selectedBurn = 0,
+  flowOptions?: FlowGateOptions,
 ) {
   void _selectedBurn;
-  const emaTotal = subnets.reduce((sum, subnet) => sum + Math.max(0, subnet.emaPrice), 0);
-  if (emaTotal <= 0) return { demandShare: 0, burnAdjustedShare: 0, gatePassThrough: 0 };
-  const target = subnets.find((subnet) => subnet.netuid === selectedNetuid);
-  const demandShare = target ? Math.max(0, target.emaPrice) / emaTotal : 0;
-  const gatePassThrough = demandShare > 0 && gateBar > 0
-    ? 1 / (1 + Math.pow(gateBar / demandShare, gateExponent))
-    : demandShare > 0 ? 1 : 0;
+  const evaluated = evaluateEmissionPipeline(subnets, gateBar, gateExponent, selectedNetuid, flowOptions);
+  const target = evaluated.items.find((item) => item.subnet.netuid === selectedNetuid);
+  if (!target) {
+    return {
+      demandShare: 0,
+      burnAdjustedShare: 0,
+      gatePassThrough: 0,
+      maturedPrice: 0,
+      pendingFraction: 0,
+      priceGatePassThrough: 0,
+      flowRank: null,
+      totalFlowRanked: evaluated.totalFlowRanked,
+      creditedTao: 0,
+      rankingScore: 0,
+      flowFromReplay: false,
+      flowGatePassThrough: flowOptions?.flowGateEnabled ? 0 : 1,
+      combinedGatePassThrough: 0,
+      emissionShare: 0,
+    };
+  }
   // burnAdjustedShare kept as an alias of demandShare (v505 removed burn scaling).
-  return { demandShare, burnAdjustedShare: demandShare, gatePassThrough };
+  return {
+    demandShare: target.priceShare,
+    burnAdjustedShare: target.priceShare,
+    gatePassThrough: target.priceGate,
+    maturedPrice: target.maturedPrice,
+    pendingFraction: target.pendingFraction,
+    priceGatePassThrough: target.priceGate,
+    flowRank: target.flowRank,
+    totalFlowRanked: evaluated.totalFlowRanked,
+    creditedTao: target.creditedTao,
+    rankingScore: target.rankingScore,
+    flowFromReplay: target.flowFromReplay,
+    flowGatePassThrough: target.flowGate,
+    combinedGatePassThrough: target.priceGate * target.flowGate,
+    emissionShare: target.emissionShare,
+  };
 }
 
 export function deriveRankGateBar(
-  subnets: Pick<SubnetPoint, "emaPrice">[],
+  subnets: Pick<SubnetPoint, "netuid" | "emaPrice" | "creditedFlowTao" | "pendingFlowFraction" | "flowFromReplay">[],
   rank: number,
+  maturityLambda = 0,
 ) {
-  // Release 505: theta is selected from EMA-price demand shares without (1 - MinerBurned).
-  const total = subnets.reduce((sum, subnet) => sum + Math.max(0, subnet.emaPrice), 0);
+  // Release 505+: theta is selected from (matured) EMA-price demand shares without (1 - MinerBurned).
+  const matured = subnets.map((subnet) => resolveMaturedPrice(subnet, maturityLambda).maturedPrice);
+  const total = matured.reduce((sum, price) => sum + price, 0);
   if (total <= 0 || rank <= 0) return 0;
-  const positiveShares = subnets
-    .map((subnet) => Math.max(0, subnet.emaPrice) / total)
+  const positiveShares = matured
+    .map((price) => price / total)
     .filter((share) => share > 0)
     .sort((a, b) => b - a);
   return positiveShares[Math.min(rank, positiveShares.length) - 1] ?? 0;

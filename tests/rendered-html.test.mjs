@@ -51,6 +51,10 @@ test("server-renders the Tensor Lens emissions dashboard", async () => {
   assert.match(html, /MINER EMISSION SHARE/i);
   assert.match(html, /Rank 48.*midpoint/i);
   assert.match(html, /Release 505/i);
+  assert.match(html, /RELEASE 505–509/i);
+  assert.match(html, /Model V509 Flow Gate/i);
+  assert.match(html, /FlowGateEnabled/);
+  assert.match(html, /FlowPriceMaturityLambda/);
   assert.match(html, /pre-v505/i);
   assert.match(html, /v505 EMA-fixed TAO path/i);
   assert.match(html, /pre-v505 burn-cut path/i);

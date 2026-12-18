@@ -7,8 +7,11 @@ import {
   applyAlphaPriceScenario,
   buildEmissionWeightPreset,
   buildSimulationNetwork,
+  calculateCreditedFlowAfterDays,
   calculateEmissionRouting,
   calculateEmissionSplitBreakdown,
+  calculateFlowGatePassThrough,
+  calculateFlowRankingScore,
   calculateGammaEmissionSell,
   calculateGrossAllocationGapUsd,
   calculateLegacyPre505TaoShare,
@@ -21,6 +24,8 @@ import {
   CONVICTION_TAKEOVER_SHARE,
   dailyPoolLiquidityTaxFraction,
   DEFAULT_EMISSION_WEIGHTS,
+  DEFAULT_FLOW_GATE_MIDPOINT,
+  DEFAULT_FLOW_GATE_TEMPERATURE,
   DEFAULT_POOL_LIQUIDITY_TAX_RATE,
   deriveAlphaPriceRanks,
   deriveMatureRootProportion,
@@ -37,13 +42,14 @@ import {
   MAX_POOL_LIQUIDITY_TAX_RATE,
   projectRootPropMaturity,
   resolveGammaShare,
+  resolveMaturedPrice,
   resolveMinerShare,
   rootProportionForAlpha,
   setEmissionWeightSlot,
   solveEmaForTaoShare,
   validateEmissionWeights,
 } from "../app/emission-model.ts";
-import { INACTIVE_SUBNETS, SUBNETS } from "../app/emission-data.ts";
+import { INACTIVE_SUBNETS, SUBNETS, V509_FLOW_REPLAY } from "../app/emission-data.ts";
 import { buildConvictionSnapshot, buildLiveSnapshot, LIVE_GATE_RANK } from "../app/taostats-snapshot.ts";
 
 function point(netuid, emaPrice, minerBurned = 0) {
@@ -1047,4 +1053,101 @@ test("computeRateLimitCooldownMs enforces 5 req/min across Minute 1 snapshot and
 
   // A full 5-call snapshot reload at t0 + 62s must wait for the t0 + 61s call to expire (60s window + 1s buffer).
   assert.equal(computeRateLimitCooldownMs(minute2, t0 + 62_000, { neededCalls: 5 }), 60_000);
+});
+
+test("v509 Flow Gate preserves bit-for-bit v508 parity at launch defaults and models 3-stage pipeline", () => {
+  const subnets = [
+    { ...point(1, 0.05), totalTao: 100_000, creditedFlowTao: -10_000, pendingFlowFraction: 0.1 },
+    { ...point(2, 0.05), totalTao: 10_000, creditedFlowTao: -10_000, pendingFlowFraction: 0.4 },
+    { ...point(3, 0.05), totalTao: 10_000, creditedFlowTao: 500, pendingFlowFraction: 0.2 },
+  ];
+  const bar = deriveRankGateBar(subnets, 2);
+
+  // Launch defaults: PriceGateEnabled=true, FlowGateEnabled=false, FlowPriceMaturityLambda=0.
+  const baseline1 = calculateTaoShare(subnets, bar, 3, 1);
+  const launch1 = calculateTaoShare(subnets, bar, 3, 1, 0, {
+    priceGateEnabled: true,
+    flowGateEnabled: false,
+    maturityLambda: 0,
+  });
+  assert.equal(launch1, baseline1);
+
+  // Matured price discount (lambda = 1): moving_price * (1 - pending_fraction).
+  assert.ok(Math.abs(resolveMaturedPrice(subnets[1], 1).maturedPrice - 0.03) < 1e-12);
+  assert.ok(Math.abs(resolveMaturedPrice(subnets[1], 0).maturedPrice - 0.05) < 1e-12);
+
+  // Credited flow decay/maturity curve: 100 TAO after 30 days -> ~38.347 TAO.
+  const credit30d = calculateCreditedFlowAfterDays(100, 30);
+  assert.ok(Math.abs(credit30d - 100 * Math.exp(-0.5) * (1 - Math.exp(-1))) < 1e-12);
+  assert.ok(credit30d > 38 && credit30d < 39);
+
+  // V600 ranking score: credited TAO / sqrt(pool TAO) favors larger pool on identical outflows,
+  // and handles empty pools cleanly (positive -> +Inf, negative -> -Inf, zero -> 0).
+  assert.ok(calculateFlowRankingScore(-100, 100_000, "v600-sqrt-pool") > calculateFlowRankingScore(-100, 1_000, "v600-sqrt-pool"));
+  assert.ok(calculateFlowRankingScore(100, 1_000, "v600-sqrt-pool") > calculateFlowRankingScore(100, 100_000, "v600-sqrt-pool"));
+  assert.equal(calculateFlowRankingScore(10, 0, "v600-sqrt-pool"), Number.POSITIVE_INFINITY);
+  assert.equal(calculateFlowRankingScore(-10, 0, "v600-sqrt-pool"), Number.NEGATIVE_INFINITY);
+  assert.equal(calculateFlowRankingScore(0, 0, "v600-sqrt-pool"), 0);
+
+  // Flow gate midpoint passes exactly 50%.
+  assert.equal(calculateFlowGatePassThrough(48, DEFAULT_FLOW_GATE_MIDPOINT, DEFAULT_FLOW_GATE_TEMPERATURE), 0.5);
+
+  // With Flow Gate + lambda=1 active (T=1 across 3 subnets), positive-flow SN3 > larger-pool SN1 > smaller-pool/high-pending SN2.
+  const maturedBar = deriveRankGateBar(subnets, 2, 1);
+  const flowOpts = {
+    priceGateEnabled: true,
+    flowGateEnabled: true,
+    flowGateMidpoint: 2,
+    flowGateTemperature: 1,
+    maturityLambda: 1,
+    flowRankMode: "v600-sqrt-pool",
+  };
+  const shares = [1, 2, 3].map((id) => calculateTaoShare(subnets, maturedBar, 3, id, 0, flowOpts));
+  assert.ok(Math.abs(shares.reduce((sum, s) => sum + s, 0) - 1) < 1e-12);
+  assert.ok(shares[2] > shares[0] && shares[0] > shares[1]);
+
+  // Hypothetical rank override moves SN2 from rank #3 up to #1 and lifts its share cleanly.
+  const boosted2 = calculateTaoShare(subnets, maturedBar, 3, 2, 0, {
+    ...flowOpts,
+    selectedFlowRankOverride: 1,
+  });
+  assert.ok(boosted2 > shares[1]);
+
+  // solveEmaForTaoShare inverts cleanly with Flow Gate active.
+  const solved = solveEmaForTaoShare(subnets, maturedBar, 3, 1, shares[0], flowOpts);
+  assert.ok(solved !== null);
+  assert.ok(Math.abs(solved.emaPrice - 0.05) < 1e-6);
+
+  // Bundled replay covers 133 subnets and reshapes Finney shares cleanly (SN51 drops vs price-only, SN8 rises).
+  assert.equal(Object.keys(V509_FLOW_REPLAY).length, 133);
+  const bundledBar = deriveRankGateBar(SUBNETS, 48, 0);
+  const bundledMaturedBar = deriveRankGateBar(SUBNETS, 48, 1);
+  const sn51PriceOnly = calculateTaoShare(SUBNETS, bundledBar, 3, 51);
+  const sn51Flow = calculateTaoShare(SUBNETS, bundledMaturedBar, 3, 51, 0, {
+    flowGateEnabled: true,
+    maturityLambda: 1,
+    flowGateMidpoint: 48,
+    flowGateTemperature: 50,
+    flowRankMode: "v600-sqrt-pool",
+  });
+  const sn8PriceOnly = calculateTaoShare(SUBNETS, bundledBar, 3, 8);
+  const sn8Flow = calculateTaoShare(SUBNETS, bundledMaturedBar, 3, 8, 0, {
+    flowGateEnabled: true,
+    maturityLambda: 1,
+    flowGateMidpoint: 48,
+    flowGateTemperature: 50,
+    flowRankMode: "v600-sqrt-pool",
+  });
+  assert.ok(sn51Flow < sn51PriceOnly);
+  assert.ok(sn8Flow > sn8PriceOnly);
+
+  const sn8Pass = calculateSubnetGatePassThrough(SUBNETS, bundledMaturedBar, 3, 8, 0, {
+    flowGateEnabled: true,
+    maturityLambda: 1,
+    flowGateMidpoint: 48,
+    flowGateTemperature: 50,
+    flowRankMode: "v600-sqrt-pool",
+  });
+  assert.ok(sn8Pass.flowRank !== null && sn8Pass.flowRank <= 55);
+  assert.ok(Math.abs(sn8Pass.combinedGatePassThrough - sn8Pass.priceGatePassThrough * sn8Pass.flowGatePassThrough) < 1e-12);
 });
