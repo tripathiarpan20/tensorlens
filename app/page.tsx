@@ -406,7 +406,7 @@ function MaturityTrajectoryCanvas({
         ctx.textAlign = "left";
         ctx.textBaseline = buyY < pad.top + 20 ? "top" : "bottom";
         ctx.fillText(
-          `BUYBACKS ON < ${(projection.buybackCrossoverRootProp * 100).toFixed(1)}%`,
+          `GROSS CHAIN BUYS < ${(projection.buybackCrossoverRootProp * 100).toFixed(1)}%`,
           pad.left + 8,
           buyY < pad.top + 20 ? buyY + 4 : buyY - 4,
         );
@@ -622,7 +622,7 @@ function MaturityTrajectoryCanvas({
         role="img"
         tabIndex={0}
         aria-label={chartMode === "root-prop"
-          ? "Projected root proportion decay trajectory over time with alpha-out baseline, target maturity threshold, gross buyback crossover line, and net-profit (net buy greater than sell) line assuming constant alpha price."
+          ? "Projected root proportion decay trajectory over time with alpha-out baseline, target maturity threshold, gross chain-buy (LP cap binding) threshold line, and net-profit (net buy greater than sell) line assuming constant alpha price."
           : "Projected daily LP TAO ceiling versus gross chain-buy TAO and miner liquidation over subnet maturity."}
         onPointerDown={(event) => {
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -663,7 +663,7 @@ function MaturityTrajectoryCanvas({
             <span className="legend-swatch is-pink" /> Projected root_prop
             <span className="legend-swatch is-dashed" /> α_out only
             <span className="legend-swatch is-acid" /> Target
-            <span className="legend-swatch is-orange" /> Buybacks on
+            <span className="legend-swatch is-orange" /> Gross chain buys (LP cap binds)
             <span className="legend-swatch is-emerald" /> Net profit (buy &gt; sell)
           </>
         ) : regime === "alpha-out-only" ? (
@@ -3391,7 +3391,7 @@ export default function Home() {
               </small>
             </article>
             <article>
-              <span>BUYBACK &amp; NET PROFIT</span>
+              <span>CHAIN BUYS &amp; NET PROFIT</span>
               <b className={maturityRegime !== "alpha-out-only" && maturityProjection.netPositiveDays === 0 ? "is-pos" : ""}>
                 {maturityRegime === "alpha-out-only"
                   ? "0% TAO (α_out only)"
@@ -3402,9 +3402,9 @@ export default function Home() {
                       : maturityProjection.netPositiveDays !== null
                         ? `Profit in ${formatMaturityEta(maturityProjection.netPositiveDays)}`
                         : maturityProjection.buybackCrossoverDays === 0
-                          ? "Buybacks on"
+                          ? "Gross chain buys on"
                           : maturityProjection.buybackCrossoverDays !== null
-                            ? formatMaturityEta(maturityProjection.buybackCrossoverDays)
+                            ? `Gross buys in ${formatMaturityEta(maturityProjection.buybackCrossoverDays)}`
                             : "No TAO cap cross"}
               </b>
               <small>
@@ -3414,8 +3414,8 @@ export default function Home() {
                     ? "Enable preview above to model live TAO cap crossover"
                     : maturityProjection.buybackCrossoverRootProp !== null
                       ? maturityProjection.netPositiveRootProp !== null
-                        ? `Buybacks < ${(maturityProjection.buybackCrossoverRootProp * 100).toFixed(1)}% · Net profit < ${(maturityProjection.netPositiveRootProp * 100).toFixed(1)}%${maturityProjection.netPositiveViaHalving ? " (at halving)" : ""} · assumes α price stays ${selectedSubnet.spotPrice.toFixed(4)} τ`
-                        : `Buybacks < ${(maturityProjection.buybackCrossoverRootProp * 100).toFixed(1)}% · Net profit not reached while α price stays ${selectedSubnet.spotPrice.toFixed(4)} τ`
+                        ? `Gross chain buys < ${(maturityProjection.buybackCrossoverRootProp * 100).toFixed(1)}% · Net profit < ${(maturityProjection.netPositiveRootProp * 100).toFixed(1)}%${maturityProjection.netPositiveViaHalving ? " (at halving)" : ""} · assumes α price stays ${selectedSubnet.spotPrice.toFixed(4)} τ`
+                        : `Gross chain buys < ${(maturityProjection.buybackCrossoverRootProp * 100).toFixed(1)}% · Net profit not reached while α price stays ${selectedSubnet.spotPrice.toFixed(4)} τ`
                       : "Requires positive TAO emission and spot price"}
               </small>
             </article>
