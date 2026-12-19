@@ -31,6 +31,7 @@ import {
   calculateEmissionRouting,
   calculateEmissionSplitBreakdown,
   calculateGammaEmissionSell,
+  calculateIncomingGammaBuys,
   calculateLegacyPre505TaoShare,
   calculateMinerLiquidation,
   calculateSubnetGatePassThrough,
@@ -94,6 +95,7 @@ function surfaceValue(
   subnet: SubnetPoint,
   burn: number,
   taoShare: number,
+  incomingGammaBuyTaoPerBlock = 0,
 ) {
   const alphaRate = alphaEmissionRate(subnet.totalAlpha);
   const taoPerBlock = taoShare * BLOCK_EMISSION_TAO;
@@ -115,7 +117,8 @@ function surfaceValue(
     resolveGammaShare(subnet.gammaShare, 0),
     subnet.spotPrice,
   );
-  return (routing.chainBuyTao - minerLiquidation.minerTao - gammaSell.gammaTao) * BLOCKS_PER_DAY;
+  const incomingGammaBuy = Math.max(0, incomingGammaBuyTaoPerBlock);
+  return (routing.chainBuyTao + incomingGammaBuy - minerLiquidation.minerTao - gammaSell.gammaTao) * BLOCKS_PER_DAY;
 }
 
 function shortAddress(value: string | null | undefined) {
@@ -720,6 +723,7 @@ function IsometricSurface({
   share,
   derivedShare,
   maxShare,
+  incomingGammaBuyTaoPerBlock = 0,
 }: {
   mode: SurfaceMode;
   subnets: SubnetPoint[];
@@ -730,6 +734,7 @@ function IsometricSurface({
   share: number;
   derivedShare: number;
   maxShare: number;
+  incomingGammaBuyTaoPerBlock?: number;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dragRef = useRef<{ x: number; y: number; action: "rotate" | "pan" } | null>(null);
@@ -766,7 +771,7 @@ function IsometricSurface({
     for (let yi = 0; yi <= steps; yi++) {
       values[yi] = [];
       for (let xi = 0; xi <= steps; xi++) {
-        const value = surfaceValue(mode, subnet, xi / steps, (yi / steps) * maxShare);
+        const value = surfaceValue(mode, subnet, xi / steps, (yi / steps) * maxShare, incomingGammaBuyTaoPerBlock);
         values[yi][xi] = value;
         minValue = Math.min(minValue, value);
         maxValue = Math.max(maxValue, value);
@@ -940,7 +945,7 @@ function IsometricSurface({
         maxShare,
         calculateLegacyPre505TaoShare(subnets, gateBar, gateExponent, subnet.netuid, pathBurn),
       );
-      const legacyValue = surfaceValue(mode, subnet, pathBurn, legacyShare);
+      const legacyValue = surfaceValue(mode, subnet, pathBurn, legacyShare, incomingGammaBuyTaoPerBlock);
       const point = project(
         pathBurn,
         maxShare ? legacyShare / maxShare : 0,
@@ -960,7 +965,7 @@ function IsometricSurface({
     ctx.beginPath();
     for (let i = 0; i <= 80; i++) {
       const pathBurn = i / 80;
-      const pathValue = surfaceValue(mode, subnet, pathBurn, clampedDerivedShare);
+      const pathValue = surfaceValue(mode, subnet, pathBurn, clampedDerivedShare, incomingGammaBuyTaoPerBlock);
       const point = project(
         pathBurn,
         maxShare ? clampedDerivedShare / maxShare : 0,
@@ -977,7 +982,7 @@ function IsometricSurface({
     ctx.shadowBlur = 0;
 
     const clampedShare = Math.min(maxShare, Math.max(0, share));
-    const markerValue = surfaceValue(mode, subnet, burn, clampedShare);
+    const markerValue = surfaceValue(mode, subnet, burn, clampedShare, incomingGammaBuyTaoPerBlock);
     const marker = project(
       burn,
       maxShare ? clampedShare / maxShare : 0,
@@ -1021,7 +1026,7 @@ function IsometricSurface({
       "#ffffff",
       -1,
     );
-  }, [burn, derivedShare, gateBar, gateExponent, maxShare, mode, share, sizeTick, subnet, subnets, view]);
+  }, [burn, derivedShare, gateBar, gateExponent, incomingGammaBuyTaoPerBlock, maxShare, mode, share, sizeTick, subnet, subnets, view]);
 
   const resetView = () => setView({ yaw: -Math.PI / 4, pitch: 0.9, zoom: 1, panX: 0, panY: 0 });
 
@@ -1654,10 +1659,19 @@ export default function Home() {
   const liquidityTaoPerDay = liquidityTaoPerBlock * BLOCKS_PER_DAY;
   const chainBuyTaoPerDay = chainBuyTaoPerBlock * BLOCKS_PER_DAY;
   const chainBuyUsdPerDay = chainBuyTaoPerDay * taoUsdRate;
+  const gammaRows = useMemo(() => gammaSnapshot?.subnets ?? [], [gammaSnapshot]);
+  const incomingGammaBuys = useMemo(
+    () => calculateIncomingGammaBuys(selectedSubnet.netuid, gammaRows, allSubnets, BLOCKS_PER_DAY),
+    [allSubnets, gammaRows, selectedSubnet.netuid],
+  );
+  const incomingGammaBuyTaoPerBlock = incomingGammaBuys.totalTaoPerBlock;
+  const incomingGammaBuyTaoPerDay = incomingGammaBuys.totalTaoPerDay;
+  const incomingGammaBuyUsdPerDay = incomingGammaBuyTaoPerDay * taoUsdRate;
   const minerLiquidationTaoPerDay = minerLiquidation.minerTao * BLOCKS_PER_DAY;
   const gammaSellTaoPerDay = gammaSell.gammaTao * BLOCKS_PER_DAY;
   const gammaSellUsdPerDay = gammaSellTaoPerDay * taoUsdRate;
-  const netBuyTaoPerBlock = chainBuyTaoPerBlock - minerLiquidation.minerTao - gammaSell.gammaTao;
+  const netGammaFlowTaoPerDay = incomingGammaBuyTaoPerDay - gammaSellTaoPerDay;
+  const netBuyTaoPerBlock = chainBuyTaoPerBlock + incomingGammaBuyTaoPerBlock - minerLiquidation.minerTao - gammaSell.gammaTao;
   const netBuyTaoPerDay = netBuyTaoPerBlock * BLOCKS_PER_DAY;
   const netBuyUsdPerDay = netBuyTaoPerDay * taoUsdRate;
   const chainBuyShare = taoPerBlock > 0 ? chainBuyTaoPerBlock / taoPerBlock : 0;
@@ -1703,6 +1717,7 @@ export default function Home() {
       minerShare,
       minerBurn: burn,
       gammaShare,
+      incomingGammaBuyTaoPerBlock,
       recycleShare: effectiveMaturityRecycle,
       poolLiquidityTaxRate: maturityPoolTaxPct / 100,
       regime: maturityRegime,
@@ -1776,8 +1791,11 @@ export default function Home() {
   const scenarioCrossoverRootProp = rawCrossoverRatio !== null
     ? Math.min(1, Math.max(0, rawCrossoverRatio))
     : null;
+  const incomingGammaBuyRatio = selectedSubnet.spotPrice > 0 && alphaRate > 0
+    ? incomingGammaBuyTaoPerBlock / (selectedSubnet.spotPrice * alphaRate)
+    : 0;
   const scenarioNetPositiveRootProp = rawCrossoverRatio !== null
-    ? rawCrossoverRatio - minerShare * (1 - burn) - gammaShare
+    ? rawCrossoverRatio + incomingGammaBuyRatio - minerShare * (1 - burn) - gammaShare
     : null;
   const crossoverTargetPct = scenarioCrossoverRootProp !== null && scenarioCrossoverRootProp < 0.999
     ? Math.min(80, Math.max(5, Number((scenarioCrossoverRootProp * 100).toFixed(1))))
@@ -1834,6 +1852,7 @@ export default function Home() {
     BLOCKS_PER_DAY,
   );
   const referenceNetBuyTaoPerDay = chainBuyTaoPerDay
+    + incomingGammaBuyTaoPerDay
     - referenceSplitBreakdown.minerPostBurnTaoPerDay
     - referenceSplitBreakdown.gammaSlotTaoPerDay;
   const netBuyDeltaTaoPerDay = netBuyTaoPerDay - referenceNetBuyTaoPerDay;
@@ -1884,7 +1903,6 @@ export default function Home() {
       Math.max(0, ((TAOSTATS_RATE_LIMIT_WINDOW_MS - Math.max(0, gammaReadyAtMs - nowMs)) / TAOSTATS_RATE_LIMIT_WINDOW_MS) * 100),
     )
     : 0;
-  const gammaRows = useMemo(() => gammaSnapshot?.subnets ?? [], [gammaSnapshot]);
   const gammaRowByNetuid = useMemo(
     () => new Map(gammaRows.map((row) => [row.netuid, row])),
     [gammaRows],
@@ -2333,8 +2351,9 @@ export default function Home() {
       setSelectedNetuid(nextSubnet.netuid);
       setBurnPercent(nextSubnet.minerBurned * 100);
       setApiKeyStatus("live");
-      // Minute 1 used 5/5 snapshot calls; schedule Minute 2 conviction locks call automatically.
+      // Minute 1 used 5/5 snapshot calls; schedule Minute 2 conviction + Gamma routes automatically (2/5 calls).
       scheduleConvictionFetch(nextSubnet.netuid, { keyOverride: trimmedKey });
+      scheduleGammaSubnetsFetch({ keyOverride: trimmedKey });
     } catch (error) {
       setApiKeyStatus("invalid");
       setApiKeyMessage(
@@ -2343,7 +2362,7 @@ export default function Home() {
           : "Key rejected, data incomplete, or TaoStats unreachable.",
       );
     }
-  }, [apiKey, clearTaoShareScenario, recordApiCalls, resetPriceScenario, resetSplitScenario, scheduleConvictionFetch, selectedNetuid]);
+  }, [apiKey, clearTaoShareScenario, recordApiCalls, resetPriceScenario, resetSplitScenario, scheduleConvictionFetch, scheduleGammaSubnetsFetch, selectedNetuid]);
 
   // 500ms ticker active only while a TaoStats rate-limit cooldown is counting down.
   useEffect(() => {
@@ -5183,9 +5202,13 @@ export default function Home() {
           <div>
             <span className="section-index">01</span>
             <h2>Net chain-buy pressure</h2>
-            <p>{gammaShare > 0
-              ? "Gross chain-buy TAO − 100% miner liquidation − chain-executed Gamma emission sell · τ / day"
-              : "Gross chain-buy TAO − 100% miner-emission liquidation · τ / day"}</p>
+            <p>{incomingGammaBuyTaoPerDay > 0 && gammaShare > 0
+              ? "Gross chain-buy TAO + incoming Gamma buys − 100% miner liquidation − outgoing Gamma sell · τ / day"
+              : incomingGammaBuyTaoPerDay > 0
+                ? "Gross chain-buy TAO + incoming peer Gamma buys − 100% miner-emission liquidation · τ / day"
+                : gammaShare > 0
+                  ? "Gross chain-buy TAO − 100% miner liquidation − chain-executed Gamma emission sell · τ / day"
+                  : "Gross chain-buy TAO − 100% miner-emission liquidation · τ / day"}</p>
           </div>
           <div className={`cap-badge ${emissionsCurrentlyOff ? "" : netBuyTaoPerBlock > 0 ? "is-buying" : netBuyTaoPerBlock < 0 ? "is-selling" : ""}`}>
             {emissionsCurrentlyOff
@@ -5204,6 +5227,7 @@ export default function Home() {
             share={taoShare}
             derivedShare={derivedTaoShare}
             maxShare={maxShare}
+            incomingGammaBuyTaoPerBlock={incomingGammaBuyTaoPerBlock}
           />
           <aside className="control-panel buyback-panel">
             <div className="control-title"><span>EMISSION ROUTING</span><b>01</b></div>
@@ -5250,9 +5274,13 @@ export default function Home() {
                 <b>{compactSignedTao(netBuyTaoPerDay)}</b>
                 <strong>{compactUsd(netBuyUsdPerDay)}</strong>
               </div>
-              <small>{gammaShare > 0
-                ? `Gross chain buys − miner sell − Gamma auto-sell (${compactTao(gammaSellTaoPerDay)}/d) · ${compactSignedFixedTao(netBuyTaoPerBlock)} / block`
-                : `Gross chain buys − 100% miner liquidation · ${compactSignedFixedTao(netBuyTaoPerBlock)} / block`}</small>
+              <small>{incomingGammaBuyTaoPerDay > 0 && gammaShare > 0
+                ? `Gross chain buys + Gamma buys (+${compactTao(incomingGammaBuyTaoPerDay)}/d) − miner sell − Gamma sell (${compactTao(gammaSellTaoPerDay)}/d) · ${compactSignedFixedTao(netBuyTaoPerBlock)} / block`
+                : incomingGammaBuyTaoPerDay > 0
+                  ? `Gross chain buys + incoming Gamma buys (+${compactTao(incomingGammaBuyTaoPerDay)}/d) − 100% miner sell · ${compactSignedFixedTao(netBuyTaoPerBlock)} / block`
+                  : gammaShare > 0
+                    ? `Gross chain buys − miner sell − Gamma auto-sell (${compactTao(gammaSellTaoPerDay)}/d) · ${compactSignedFixedTao(netBuyTaoPerBlock)} / block`
+                    : `Gross chain buys − 100% miner liquidation · ${compactSignedFixedTao(netBuyTaoPerBlock)} / block`}</small>
             </div>
             <div
               className="routing-meter"
@@ -5270,8 +5298,28 @@ export default function Home() {
               <div><span>MINER LIQUIDATION / DAY</span><b>{compactLiquidationTao(minerLiquidationTaoPerDay)}</b></div>
               <div><span>GROSS CHAIN BUY VALUE / DAY</span><b>{compactUnsignedUsd(chainBuyUsdPerDay)}</b></div>
               <div><span>MINER LIQUIDATION VALUE / DAY</span><b>{compactLiquidationUsd(minerUsd)}</b></div>
+              <div>
+                <span>INCOMING GAMMA BUYS / DAY</span>
+                <b className={incomingGammaBuyTaoPerDay > 0 ? "is-gamma-buy" : ""}>
+                  {incomingGammaBuyTaoPerDay > 0 ? `+${compactTao(incomingGammaBuyTaoPerDay)}` : compactTao(0)}
+                </b>
+              </div>
+              {incomingGammaBuyTaoPerDay > 0 && (
+                <div>
+                  <span>INCOMING GAMMA VALUE / DAY</span>
+                  <b className="is-gamma-buy">+{compactUnsignedUsd(incomingGammaBuyUsdPerDay)}</b>
+                </div>
+              )}
               <div><span>GAMMA EMISSION SELL / DAY</span><b>{compactLiquidationTao(gammaSellTaoPerDay)}</b></div>
               {gammaShare > 0 && <div><span>GAMMA SELL VALUE / DAY</span><b>{compactLiquidationUsd(gammaSellUsdPerDay)}</b></div>}
+              {(incomingGammaBuyTaoPerDay > 0 || gammaSellTaoPerDay > 0) && (
+                <div>
+                  <span>NET GAMMA FLOW / DAY</span>
+                  <b className={netGammaFlowTaoPerDay > 0 ? "is-gamma-buy" : ""}>
+                    {compactSignedTao(netGammaFlowTaoPerDay)}
+                  </b>
+                </div>
+              )}
               <div><span>MINER EMISSION SHARE</span><b>{(minerShare * 100).toFixed(1)}%</b></div>
               <div><span>GAMMA EMISSION SHARE</span><b>{(gammaShare * 100).toFixed(1)}%</b></div>
               <div><span>TOTAL TAO ALLOCATION / DAY</span><b>{compactTao(totalTaoPerDay)}</b></div>
@@ -5280,8 +5328,84 @@ export default function Home() {
               <div><span>TAO / BLOCK</span><b>{taoPerBlock.toFixed(5)} τ</b></div>
               <div><span>{priceEnabled && validTargetPrice && emaMode !== "fixed" ? "SCENARIO EMA PRICE" : "EMA PRICE"}</span><b>{selectedSubnet.emaPrice.toFixed(6)}</b></div>
             </div>
+            <div className="gamma-inflow-box">
+              <div className="gamma-inflow-head">
+                <span>PEER GAMMA BUYS → SN{selectedSubnet.netuid}</span>
+                {gammaSnapshot ? (
+                  <button type="button" className="gamma-inflow-link" onClick={() => openWorkspaceTab("gamma")}>
+                    Gamma Pool (04) →
+                  </button>
+                ) : snapshot ? (
+                  <button
+                    type="button"
+                    className="gamma-inflow-link"
+                    onClick={() => scheduleGammaSubnetsFetch()}
+                    disabled={gammaStatus === "loading"}
+                  >
+                    {gammaStatus === "loading"
+                      ? "Loading…"
+                      : gammaStatus === "cooldown" && gammaReadyAtMs !== null
+                        ? `Auto in ${gammaCooldownSeconds}s`
+                        : "Load Gamma routes"}
+                  </button>
+                ) : (
+                  <button type="button" className="gamma-inflow-link" onClick={openApiKeyDock}>
+                    Connect key ↗
+                  </button>
+                )}
+              </div>
+              {gammaSnapshot ? (
+                incomingGammaBuys.sources.length > 0 ? (
+                  <>
+                    <p className="gamma-inflow-copy">
+                      {incomingGammaBuys.sources.length} peer subnet{incomingGammaBuys.sources.length === 1 ? "" : "s"} route protocol Gamma emissions into SN{selectedSubnet.netuid} — auto-buying &amp; burning SN{selectedSubnet.netuid} α for <strong>+{compactTao(incomingGammaBuyTaoPerDay)}/d</strong> (+{compactUnsignedUsd(incomingGammaBuyUsdPerDay)}/d) and crediting SN{selectedSubnet.netuid}&apos;s V509 Flow 100% immediately.
+                    </p>
+                    <div className="gamma-source-chips">
+                      {incomingGammaBuys.sources.slice(0, 8).map((src) => (
+                        <button
+                          key={src.sourceNetuid}
+                          type="button"
+                          className="gamma-source-chip"
+                          onClick={() => selectSubnet(src.sourceNetuid)}
+                          title={`${src.sourceName}: ${(src.share * 100).toFixed(2)}% Gamma share → +${compactTao(src.taoPerDay)}/day`}
+                        >
+                          SN{src.sourceNetuid} · {(src.share * 100).toFixed(1)}% (+{compactTao(src.taoPerDay)}/d)
+                        </button>
+                      ))}
+                      {incomingGammaBuys.sources.length > 8 && (
+                        <button
+                          type="button"
+                          className="gamma-source-chip is-more"
+                          onClick={() => openWorkspaceTab("gamma")}
+                        >
+                          +{incomingGammaBuys.sources.length - 8} more →
+                        </button>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <p className="gamma-inflow-copy">
+                    No active peer subnets currently allocate protocol Gamma emissions to SN{selectedSubnet.netuid}.
+                  </p>
+                )
+              ) : snapshot ? (
+                <p className="gamma-inflow-copy">
+                  {gammaStatus === "loading"
+                    ? "Loading network-wide peer Gamma emission routes (1 TaoStats call)…"
+                    : gammaStatus === "cooldown" && gammaReadyAtMs !== null
+                      ? `Queued peer Gamma emission routes automatically in ${gammaCooldownSeconds}s (respecting 5 req/min free tier).`
+                      : gammaStatus === "error"
+                        ? (gammaError || "Could not load peer Gamma emission routes.")
+                        : "Load peer Gamma emission routes (1 call) to add protocol Gamma buys into Net Pressure."}
+                </p>
+              ) : (
+                <p className="gamma-inflow-copy">
+                  Connect a live TaoStats key to include peer subnets&apos; protocol Gamma emission buys (e.g. subnets routing Gamma into SN51 lium.io or SN53 engy).
+                </p>
+              )}
+            </div>
             <button className="reset-scenario" type="button" onClick={resetScenario}>Reset burn &amp; TAO share ↗</button>
-            <p className="cap-note">The LP portion is paired with newly minted α_in. Net pressure subtracts 100% liquidation of post-burn miner alpha ({(minerShare * 100).toFixed(1)}% miner slot){gammaShare > 0 ? ` plus chain-executed outgoing Gamma emission sells (${(gammaShare * 100).toFixed(1)}% Gamma slot, ${compactLiquidationUsd(gammaSellUsdPerDay)}/day swapped to buy & burn target-subnet alpha at epoch)` : " and any chain-executed outgoing Gamma emission sell"} at spot, while ignoring owner and validator emission allocations.</p>
+            <p className="cap-note">The LP portion is paired with newly minted α_in. Net pressure adds Gross Chain Buys{incomingGammaBuyTaoPerDay > 0 ? ` plus protocol-executed incoming Gamma buys (+${compactTao(incomingGammaBuyTaoPerDay)}/day from ${incomingGammaBuys.sources.length} peer subnet${incomingGammaBuys.sources.length === 1 ? "" : "s"})` : " plus any live incoming peer Gamma emission buys"} and subtracts 100% liquidation of post-burn miner alpha ({(minerShare * 100).toFixed(1)}% miner slot){gammaShare > 0 ? ` plus chain-executed outgoing Gamma emission sells (${(gammaShare * 100).toFixed(1)}% Gamma slot, ${compactLiquidationUsd(gammaSellUsdPerDay)}/day swapped to buy & burn target-subnet alpha at epoch)` : " and any chain-executed outgoing Gamma emission sell"} at spot, while ignoring owner and validator emission allocations.</p>
             <details className="lp-helper">
               <summary>Why LP TAO is fixed &amp; how owners reduce it</summary>
               <p>
@@ -5295,7 +5419,7 @@ export default function Home() {
                 <li><strong>Prefer <code>burn</code> over <code>recycle</code>:</strong> burned α stays in <code>alpha_issuance</code> so <code>root_prop</code> (and LP TAO) decays as fast as possible; recycled α slows that decay.</li>
                 <li><strong>Miner burn (UID 0) no longer cuts TAO share (v505):</strong> unlike pre-v505, burning miner incentive cuts miner sell pressure while keeping full EMA-driven TAO inflow — LP absorbs the first {compactTao(lpMaturity.maxLpTaoPerDay)}/day and 100% above that becomes Gross Chain Buys.</li>
                 <li><strong>Lower the <code>miner</code> slot all the way to 0% (v505):</strong> the pre-v505 33% miner floor is lifted, letting non-mining teams eliminate miner sell pressure directly in the emission weight vector without losing TAO share.</li>
-                <li><strong>Watch outgoing <code>gamma</code> emission:</strong> every % routed to Gamma stays in <code>alpha_issuance</code>, but is auto-sold by the chain on your AMM at epoch — offsetting Gross Chain Buys 1-for-1 alongside miner selling.</li>
+                <li><strong>Watch outgoing &amp; incoming <code>gamma</code> emissions:</strong> outgoing Gamma stays in <code>alpha_issuance</code>, but is auto-sold by the chain on your AMM at epoch; incoming Gamma from peer subnets auto-buys &amp; burns your α on your AMM and credits your V509 Flow 100% immediately.</li>
               </ul>
             </details>
           </aside>
@@ -5365,8 +5489,8 @@ export default function Home() {
           </article>
           <article>
             <span>03 · NET PRESSURE</span>
-            <code>tao_net = tao_buy − (miner α + gamma α) × price</code>
-            <p>Section one shows the market-impact view by subtracting 100% liquidation of each subnet&apos;s post-burn miner slot plus any chain-executed outgoing Gamma emission sell (swapped for TAO on the subnet&apos;s AMM at epoch to buy &amp; burn target-subnet alpha) from chain buys, while excluding owner and validator emission allocations.</p>
+            <code>tao_net = (tao_buy + γ_in) − (miner α + γ_out) × price</code>
+            <p>Section one shows the protocol-enforced market-impact view: Gross Chain Buys plus live incoming peer Gamma emission buys (auto-bought &amp; burned on this AMM at epoch) minus 100% liquidation of post-burn miner α and any outgoing Gamma emission sell, while excluding owner and validator emission allocations.</p>
           </article>
           <article>
             <span>04 · ALPHA CAP</span>

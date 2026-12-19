@@ -14,6 +14,7 @@ import {
   calculateFlowRankingScore,
   calculateGammaEmissionSell,
   calculateGrossAllocationGapUsd,
+  calculateIncomingGammaBuys,
   calculateLegacyPre505TaoShare,
   calculateMinerLiquidation,
   calculateRootBaselineShare,
@@ -1384,4 +1385,136 @@ test("buildGammaSubnetsSnapshot, buildGammaDepositsSnapshot, and summarizeGammaP
   assert.equal(depositsSnap.deposits[0].dailySpendCapGamma, null);
   assert.equal(depositsSnap.deposits[1].dailySpendCapGamma, 50);
   assert.equal(depositsSnap.blockNumber, 9745012);
+});
+
+test("calculateIncomingGammaBuys aggregates active peer routes and lifts net pressure & maturity crossover", () => {
+  const gammaRows = [
+    {
+      netuid: 76,
+      gammaEnabled: false,
+      gammaEmissionWhitelisted: false,
+      gammaPriceTao: 0.02,
+      spotPrice: 0.02,
+      gammaMinted: 0,
+      gammaSpent: 0,
+      gammaOutstanding: 0,
+      gammaLooseBalance: 0,
+      taoSpentOnGamma: 0,
+      alphaBurnedTotal: 0,
+      alphaBurnedFromTao: 0,
+      alphaBurnedFromStake: 0,
+      alphaBurnedFromEmission: 0,
+      depositCount: 0,
+      mintCount: 0,
+      spendCount: 0,
+      firstMintBlock: null,
+      lastActivityBlock: null,
+      emissionDestinations: [{ targetNetuid: 51, share: 0.03 }],
+    },
+    {
+      netuid: 3,
+      gammaEnabled: true,
+      gammaEmissionWhitelisted: false,
+      gammaPriceTao: 0.015,
+      spotPrice: 0.015,
+      gammaMinted: 0,
+      gammaSpent: 0,
+      gammaOutstanding: 0,
+      gammaLooseBalance: 0,
+      taoSpentOnGamma: 0,
+      alphaBurnedTotal: 0,
+      alphaBurnedFromTao: 0,
+      alphaBurnedFromStake: 0,
+      alphaBurnedFromEmission: 0,
+      depositCount: 0,
+      mintCount: 0,
+      spendCount: 0,
+      firstMintBlock: null,
+      lastActivityBlock: null,
+      emissionDestinations: [{ targetNetuid: 51, share: 0.10 }],
+    },
+    {
+      netuid: 109,
+      gammaEnabled: false,
+      gammaEmissionWhitelisted: false,
+      gammaPriceTao: 0.05,
+      spotPrice: 0.05,
+      gammaMinted: 0,
+      gammaSpent: 0,
+      gammaOutstanding: 0,
+      gammaLooseBalance: 0,
+      taoSpentOnGamma: 0,
+      alphaBurnedTotal: 0,
+      alphaBurnedFromTao: 0,
+      alphaBurnedFromStake: 0,
+      alphaBurnedFromEmission: 0,
+      depositCount: 0,
+      mintCount: 0,
+      spendCount: 0,
+      firstMintBlock: null,
+      lastActivityBlock: null,
+      emissionDestinations: [{ targetNetuid: 51, share: 0.10 }],
+    },
+  ];
+  const peers = [
+    { netuid: 76, name: "Peer 76", spotPrice: 0.02, totalAlpha: 1_000_000, startupMode: false },
+    { netuid: 3, name: "Teutonic", spotPrice: 0.015, totalAlpha: 11_000_000, startupMode: false }, // post-halving alphaRate = 0.5
+    { netuid: 109, name: "Startup 109", spotPrice: 0.05, totalAlpha: 10_000, startupMode: true }, // skipped
+  ];
+
+  const incoming = calculateIncomingGammaBuys(51, gammaRows, peers, 7200);
+  assert.equal(incoming.sources.length, 2, "startup peer should be excluded");
+  // SN3: 0.5 α/blk * 0.10 * 0.015 τ/α * 7200 = 5.4 τ/day
+  // SN76: 1.0 α/blk * 0.03 * 0.02 τ/α * 7200 = 4.32 τ/day
+  assert.equal(incoming.sources[0].sourceNetuid, 3, "should sort descending by daily TAO buy");
+  assert.ok(Math.abs(incoming.sources[0].taoPerDay - 5.4) < 1e-9);
+  assert.equal(incoming.sources[1].sourceNetuid, 76);
+  assert.ok(Math.abs(incoming.sources[1].taoPerDay - 4.32) < 1e-9);
+  assert.ok(Math.abs(incoming.totalTaoPerDay - 9.72) < 1e-9);
+  assert.ok(Math.abs(incoming.totalTaoPerBlock - 9.72 / 7200) < 1e-12);
+
+  // Incoming Gamma buys raise netBuyTaoPerDay and netPositiveRootProp in projectRootPropMaturity.
+  const x = deriveNetworkRootStakeWeight(SUBNETS);
+  const baseProj = projectRootPropMaturity({
+    currentAlpha: 260_600,
+    currentRootProportion: 0.7954,
+    rootStakeWeight: x,
+    taoPerBlock: 120 / 7200,
+    spotPrice: 0.0283,
+    minerShare: 0.41,
+    minerBurn: 0,
+    targetRootProportion: 0.133,
+  });
+  const boostedProj = projectRootPropMaturity({
+    currentAlpha: 260_600,
+    currentRootProportion: 0.7954,
+    rootStakeWeight: x,
+    taoPerBlock: 120 / 7200,
+    spotPrice: 0.0283,
+    minerShare: 0.41,
+    minerBurn: 0,
+    incomingGammaBuyTaoPerBlock: incoming.totalTaoPerBlock,
+    targetRootProportion: 0.133,
+  });
+  assert.ok(Math.abs((boostedProj.currentNetBuyTaoPerDay - baseProj.currentNetBuyTaoPerDay) - 9.72) < 1e-6);
+  assert.ok(boostedProj.netPositiveRootProp > baseProj.netPositiveRootProp);
+  assert.ok(
+    boostedProj.netPositiveDays !== null && baseProj.netPositiveDays !== null
+    && boostedProj.netPositiveDays < baseProj.netPositiveDays,
+  );
+
+  // If incoming Gamma buys alone exceed sell pressure, netPositiveRootProp reaches 1 (immediately net-positive).
+  const strongBoost = projectRootPropMaturity({
+    currentAlpha: 260_600,
+    currentRootProportion: 0.7954,
+    rootStakeWeight: x,
+    taoPerBlock: 120 / 7200,
+    spotPrice: 0.0283,
+    minerShare: 0.41,
+    minerBurn: 0,
+    incomingGammaBuyTaoPerBlock: 200 / 7200,
+    targetRootProportion: 0.133,
+  });
+  assert.equal(strongBoost.netPositiveRootProp, 1);
+  assert.equal(strongBoost.netPositiveDays, 0);
 });

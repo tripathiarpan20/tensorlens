@@ -48,6 +48,8 @@ test("server-renders the Tensor Lens emissions dashboard", async () => {
   assert.match(html, /X axis is miner burn.*Y axis is TAO emission.*Z axis is the modeled result/i);
   assert.match(html, /NET CHAIN-BUY PRESSURE.*DAY/i);
   assert.match(html, /MINER LIQUIDATION.*DAY/i);
+  assert.match(html, /INCOMING GAMMA BUYS.*DAY/i);
+  assert.match(html, /PEER GAMMA BUYS/i);
   assert.match(html, /GAMMA EMISSION SELL.*DAY/i);
   assert.match(html, /GAMMA EMISSION SHARE/i);
   assert.match(html, /MINER EMISSION SHARE/i);
@@ -138,6 +140,7 @@ test("ships finished metadata, data, and social preview", async () => {
   assert.match(page, /\/api\/taostats\/snapshot/);
   assert.match(page, /\/api\/taostats\/conviction/);
   assert.match(page, /\/api\/taostats\/gamma/);
+  assert.match(page, /calculateIncomingGammaBuys/);
   assert.match(page, /Subnet Gamma pool status/);
   assert.match(layout, /openGraph/);
   assert.match(layout, /twitter/);

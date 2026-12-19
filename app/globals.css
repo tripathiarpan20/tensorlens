@@ -566,6 +566,19 @@ a { color: inherit; }
 .routing-labels { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 25px; color: #777; font: 700 .54rem monospace; letter-spacing: .08em; }
 .routing-labels span:last-child { color: var(--orange); text-align: right; }
 .cap-note { margin: 23px 0 0; color: #8b8b8b; font: .67rem/1.5 monospace; }
+.metric-pair b.is-gamma-buy { color: #c7a6ff; }
+.gamma-inflow-box { margin: 14px 0 12px; border: 1px solid #443563; background: #15121d; padding: 10px 12px; display: grid; gap: 8px; }
+.gamma-inflow-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.gamma-inflow-head span { color: #c7a6ff; font: 700 .54rem monospace; letter-spacing: .1em; }
+.gamma-inflow-link { border: 1px solid #5c4789; background: #211a31; color: #e2d3ff; padding: 3px 7px; font: 700 .52rem monospace; letter-spacing: .06em; text-transform: uppercase; cursor: pointer; white-space: nowrap; }
+.gamma-inflow-link:hover, .gamma-inflow-link:focus-visible { background: #31254a; border-color: #c7a6ff; color: #fff; outline: none; }
+.gamma-inflow-link:disabled { opacity: .55; cursor: wait; }
+.gamma-inflow-copy { margin: 0; color: #b7b1c4; font: .6rem/1.45 monospace; }
+.gamma-inflow-copy strong { color: #d9ff43; }
+.gamma-source-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.gamma-source-chip { border: 1px solid #4b396f; background: #1d1729; color: #dfd4f5; padding: 4px 7px; font: 700 .54rem monospace; letter-spacing: .03em; cursor: pointer; }
+.gamma-source-chip:hover, .gamma-source-chip:focus-visible { border-color: #c7a6ff; background: #2d2342; color: #fff; outline: none; }
+.gamma-source-chip.is-more { border-style: dashed; color: #c7a6ff; }
 .lp-helper { margin-top: 16px; border: 1px solid #393939; background: #131313; padding: 10px 12px; font: .62rem/1.48 monospace; color: #a7a7a7; }
 .lp-helper summary { cursor: pointer; font-weight: 700; color: var(--acid); letter-spacing: .04em; list-style: none; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .lp-helper summary::-webkit-details-marker { display: none; }
