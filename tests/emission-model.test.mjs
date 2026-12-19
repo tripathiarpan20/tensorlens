@@ -28,6 +28,7 @@ import {
   DEFAULT_FLOW_GATE_TEMPERATURE,
   DEFAULT_POOL_LIQUIDITY_TAX_RATE,
   deriveAlphaPriceRanks,
+  deriveEmissionRanks,
   deriveMatureRootProportion,
   deriveNetworkRootStakeWeight,
   deriveRankGateBar,
@@ -1177,4 +1178,48 @@ test("v509 Flow Gate preserves bit-for-bit v508 parity at launch defaults and mo
   });
   assert.ok(sn8Pass.flowRank !== null && sn8Pass.flowRank <= 55);
   assert.ok(Math.abs(sn8Pass.combinedGatePassThrough - sn8Pass.priceGatePassThrough * sn8Pass.flowGatePassThrough) < 1e-12);
+});
+
+test("deriveEmissionRanks orders enabled subnets by modeled emission share and reflects V509/V600 divergence from alpha price rank", () => {
+  // Tie-breaking by lower netuid and exclusion of emission-disabled subnets.
+  const synthetic = [
+    { ...point(10, 0.05), emissionEnabled: true },
+    { ...point(4, 0.05), emissionEnabled: true },
+    { ...point(2, 0.10), emissionEnabled: false },
+    { ...point(7, 0.02), emissionEnabled: true },
+  ];
+  const syntheticBar = deriveRankGateBar(synthetic, 2);
+  const syntheticRanks = deriveEmissionRanks(synthetic, syntheticBar, 3);
+  assert.equal(syntheticRanks.get(4)?.rank, 1);
+  assert.equal(syntheticRanks.get(10)?.rank, 2);
+  assert.equal(syntheticRanks.get(7)?.rank, 3);
+  assert.equal(syntheticRanks.has(2), false);
+
+  // Under V509/V600 Flow Gate on Finney bundled subnets, SN51 is #1 by alpha price
+  // yet ranks behind SN8 and SN135 by modeled emission share.
+  const alphaRanks = deriveAlphaPriceRanks(SUBNETS);
+  const flowOpts = {
+    priceGateEnabled: true,
+    flowGateEnabled: true,
+    flowGateMidpoint: 48,
+    flowGateTemperature: 50,
+    maturityLambda: 1,
+    flowRankMode: "v600-sqrt-pool",
+  };
+  const maturedBar = deriveRankGateBar(SUBNETS, 48, 1);
+  const emissionRanks = deriveEmissionRanks(SUBNETS, maturedBar, 3, flowOpts);
+  assert.equal(alphaRanks.get(51), 1);
+  const sn51Em = emissionRanks.get(51);
+  const sn8Em = emissionRanks.get(8);
+  const sn135Em = emissionRanks.get(135);
+  assert.ok(sn51Em && sn8Em && sn135Em);
+  assert.ok(sn51Em.rank > 1, "SN51 should no longer be #1 by emission under V509/V600 Flow Gate");
+  assert.ok(sn8Em.rank < sn51Em.rank && sn135Em.rank < sn51Em.rank);
+
+  // Overriding SN51's flow rank to #1 lifts SN51 back to #1 by emission share.
+  const boostedRanks = deriveEmissionRanks(SUBNETS, maturedBar, 3, {
+    ...flowOpts,
+    selectedFlowRankOverride: 1,
+  }, 51);
+  assert.equal(boostedRanks.get(51)?.rank, 1);
 });

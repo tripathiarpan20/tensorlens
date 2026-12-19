@@ -41,6 +41,7 @@ import {
   DEFAULT_POOL_LIQUIDITY_TAX_RATE,
   DEFAULT_TAO_WEIGHT,
   deriveAlphaPriceRanks,
+  deriveEmissionRanks,
   deriveMatureRootProportion,
   deriveNetworkRootStakeWeight,
   deriveRankGateBar,
@@ -1215,7 +1216,7 @@ export default function Home() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("surfaces");
   const [selectedNetuid, setSelectedNetuid] = useState(51);
   const [subnetFilter, setSubnetFilter] = useState<"all" | "enabled" | "disabled">("all");
-  const [subnetSort, setSubnetSort] = useState<"netuid" | "price-rank">("netuid");
+  const [subnetSort, setSubnetSort] = useState<"netuid" | "price-rank" | "emission-rank">("netuid");
   const [simulateEnabled, setSimulateEnabled] = useState(false);
   const [snapshot, setSnapshot] = useState<LiveSnapshot | null>(null);
   const [gateRank, setGateRank] = useState(FALLBACK_GATE_RANK);
@@ -1239,18 +1240,6 @@ export default function Home() {
   const alphaPriceRanks = useMemo(
     () => deriveAlphaPriceRanks(allSubnets),
     [allSubnets],
-  );
-  const sortedEnabledSubnets = useMemo(
-    () => subnetSort === "price-rank"
-      ? [...enabledSubnets].sort((a, b) => (alphaPriceRanks.get(a.netuid) ?? Infinity) - (alphaPriceRanks.get(b.netuid) ?? Infinity) || a.netuid - b.netuid)
-      : enabledSubnets,
-    [alphaPriceRanks, enabledSubnets, subnetSort],
-  );
-  const sortedDisabledSubnets = useMemo(
-    () => subnetSort === "price-rank"
-      ? [...disabledSubnets].sort((a, b) => (alphaPriceRanks.get(a.netuid) ?? Infinity) - (alphaPriceRanks.get(b.netuid) ?? Infinity) || a.netuid - b.netuid)
-      : disabledSubnets,
-    [alphaPriceRanks, disabledSubnets, subnetSort],
   );
   const availableGateRanks = Math.max(1, modelSubnets.filter(
     (subnet) => subnet.emaPrice > 0,
@@ -1289,6 +1278,28 @@ export default function Home() {
     selectedFlowRankOverride: flowRankOverride,
     selectedPendingFractionOverride: pendingPctOverride !== null ? pendingPctOverride / 100 : null,
   }), [flowRankOverride, networkFlowGateOptions, pendingPctOverride]);
+  const emissionRanks = useMemo(
+    () => deriveEmissionRanks(modelSubnets, gateBar, gateExponent, networkFlowGateOptions),
+    [gateBar, gateExponent, modelSubnets, networkFlowGateOptions],
+  );
+  const sortedEnabledSubnets = useMemo(
+    () => subnetSort === "emission-rank"
+      ? [...enabledSubnets].sort(
+        (a, b) => (emissionRanks.get(a.netuid)?.rank ?? Infinity) - (emissionRanks.get(b.netuid)?.rank ?? Infinity)
+          || (alphaPriceRanks.get(a.netuid) ?? Infinity) - (alphaPriceRanks.get(b.netuid) ?? Infinity)
+          || a.netuid - b.netuid,
+      )
+      : subnetSort === "price-rank"
+        ? [...enabledSubnets].sort((a, b) => (alphaPriceRanks.get(a.netuid) ?? Infinity) - (alphaPriceRanks.get(b.netuid) ?? Infinity) || a.netuid - b.netuid)
+        : enabledSubnets,
+    [alphaPriceRanks, emissionRanks, enabledSubnets, subnetSort],
+  );
+  const sortedDisabledSubnets = useMemo(
+    () => subnetSort === "price-rank" || subnetSort === "emission-rank"
+      ? [...disabledSubnets].sort((a, b) => (alphaPriceRanks.get(a.netuid) ?? Infinity) - (alphaPriceRanks.get(b.netuid) ?? Infinity) || a.netuid - b.netuid)
+      : disabledSubnets,
+    [alphaPriceRanks, disabledSubnets, subnetSort],
+  );
   const taoUsdRate = snapshot?.taoUsd ?? FALLBACK_TAO_USD;
   const networkRootStakeWeight = useMemo(
     () => deriveNetworkRootStakeWeight(modelSubnets),
@@ -1368,6 +1379,19 @@ export default function Home() {
     [priceAdjustedModelSubnets, priceAdjustedReference, simulateEnabled],
   );
   const scenarioSubnets = simulation.subnets;
+  const referenceEmissionRank = emissionRanks.get(referenceSubnet.netuid)?.rank;
+  const scenarioEmissionRanks = useMemo(
+    () => deriveEmissionRanks(
+      scenarioSubnets,
+      gateBar,
+      gateExponent,
+      flowGateOptions,
+      referenceSubnet.netuid,
+    ),
+    [flowGateOptions, gateBar, gateExponent, referenceSubnet.netuid, scenarioSubnets],
+  );
+  const modeledEmissionEntry = scenarioEmissionRanks.get(referenceSubnet.netuid);
+  const modeledEmissionRank = emissionsCurrentlyOff ? undefined : modeledEmissionEntry?.rank;
   const baseSelectedSubnet: ModeledSubnetPoint = scenarioSubnets.find(
     (subnet) => subnet.netuid === referenceSubnet.netuid,
   ) ?? priceAdjustedReference;
@@ -2183,6 +2207,14 @@ export default function Home() {
             >
               Sort: α Price Rank
             </button>
+            <button
+              type="button"
+              className={`subnet-filter-btn ${subnetSort === "emission-rank" ? "is-active" : ""}`}
+              aria-pressed={subnetSort === "emission-rank"}
+              onClick={() => setSubnetSort("emission-rank")}
+            >
+              Sort: Emission Rank
+            </button>
           </div>
         </div>
         <label>
@@ -2193,22 +2225,28 @@ export default function Home() {
                 ? (
                   <optgroup label={`Emissions enabled (${sortedEnabledSubnets.length})`}>
                     {sortedEnabledSubnets.map((subnet) => {
-                      const rank = alphaPriceRanks.get(subnet.netuid);
+                      const priceRank = alphaPriceRanks.get(subnet.netuid);
+                      const emEntry = emissionRanks.get(subnet.netuid);
                       const gammaTag = formatGammaOptionTag(subnet.gammaShare);
                       return (
                         <option value={subnet.netuid} key={subnet.netuid}>
-                          SN{subnet.netuid} · {subnet.name}{rank !== undefined ? ` · #${rank} (${subnet.spotPrice.toFixed(4)} τ)` : ""}{gammaTag}
+                          {subnetSort === "emission-rank"
+                            ? <>SN{subnet.netuid} · {subnet.name}{emEntry !== undefined ? ` · #${emEntry.rank} em (${(emEntry.share * 100).toFixed(2)}%)` : ""}{priceRank !== undefined ? ` · #${priceRank} α (${subnet.spotPrice.toFixed(4)} τ)` : ""}{gammaTag}</>
+                            : <>SN{subnet.netuid} · {subnet.name}{priceRank !== undefined ? ` · #${priceRank} (${subnet.spotPrice.toFixed(4)} τ)` : ""}{emEntry !== undefined ? ` · #${emEntry.rank} em (${(emEntry.share * 100).toFixed(2)}%)` : ""}{gammaTag}</>}
                         </option>
                       );
                     })}
                   </optgroup>
                 )
                 : sortedEnabledSubnets.map((subnet) => {
-                  const rank = alphaPriceRanks.get(subnet.netuid);
+                  const priceRank = alphaPriceRanks.get(subnet.netuid);
+                  const emEntry = emissionRanks.get(subnet.netuid);
                   const gammaTag = formatGammaOptionTag(subnet.gammaShare);
                   return (
                     <option value={subnet.netuid} key={subnet.netuid}>
-                      SN{subnet.netuid} · {subnet.name}{rank !== undefined ? ` · #${rank} (${subnet.spotPrice.toFixed(4)} τ)` : ""}{gammaTag}
+                      {subnetSort === "emission-rank"
+                        ? <>SN{subnet.netuid} · {subnet.name}{emEntry !== undefined ? ` · #${emEntry.rank} em (${(emEntry.share * 100).toFixed(2)}%)` : ""}{priceRank !== undefined ? ` · #${priceRank} α (${subnet.spotPrice.toFixed(4)} τ)` : ""}{gammaTag}</>
+                        : <>SN{subnet.netuid} · {subnet.name}{priceRank !== undefined ? ` · #${priceRank} (${subnet.spotPrice.toFixed(4)} τ)` : ""}{emEntry !== undefined ? ` · #${emEntry.rank} em (${(emEntry.share * 100).toFixed(2)}%)` : ""}{gammaTag}</>}
                     </option>
                   );
                 })
@@ -2246,6 +2284,11 @@ export default function Home() {
               ? priceEnabled && validTargetPrice && referenceAlphaRank !== undefined && modeledAlphaRank !== referenceAlphaRank
                 ? ` · #${modeledAlphaRank} by α price (ref #${referenceAlphaRank})`
                 : ` · #${modeledAlphaRank} by α price`
+              : ""}
+            {modeledEmissionRank !== undefined
+              ? referenceEmissionRank !== undefined && modeledEmissionRank !== referenceEmissionRank
+                ? ` · #${modeledEmissionRank} by emission (ref #${referenceEmissionRank})`
+                : ` · #${modeledEmissionRank} by emission`
               : ""}
             {isSelectedDisabled ? ` · ${slotMaturity.statusLabel}` : ""}
           </small>
@@ -4239,7 +4282,7 @@ export default function Home() {
                 <b className={derivedTaoShare >= priceOnlyTaoShare ? "is-pos" : "is-neg"}>
                   {(priceOnlyTaoShare * 100).toFixed(2)}% → {(derivedTaoShare * 100).toFixed(2)}%
                 </b>
-                <small>{compactSignedTao((derivedTaoShare - priceOnlyTaoShare) * BLOCK_EMISSION_TAO * BLOCKS_PER_DAY)}/d Δ TAO inflow</small>
+                <small>{modeledEmissionRank !== undefined ? `Emission rank #${modeledEmissionRank} · ` : ""}{compactSignedTao((derivedTaoShare - priceOnlyTaoShare) * BLOCK_EMISSION_TAO * BLOCKS_PER_DAY)}/d Δ TAO inflow</small>
               </article>
             </div>
           </div>

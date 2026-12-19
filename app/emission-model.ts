@@ -974,6 +974,35 @@ export function deriveRankGateBar(
   return positiveShares[Math.min(rank, positiveShares.length) - 1] ?? 0;
 }
 
+export type SubnetEmissionRankEntry = {
+  rank: number;
+  share: number;
+};
+
+export function deriveEmissionRanks(
+  subnets: SubnetPoint[],
+  gateBar: number,
+  gateExponent: number,
+  flowOptions?: FlowGateOptions,
+  selectedNetuid = -1,
+): Map<number, SubnetEmissionRankEntry> {
+  const evaluated = evaluateEmissionPipeline(
+    subnets,
+    gateBar,
+    gateExponent,
+    selectedNetuid,
+    flowOptions,
+  );
+  const ranked = evaluated.items
+    .filter((item) => item.subnet.emissionEnabled && Number.isFinite(item.emissionShare) && item.emissionShare > 0)
+    .sort((a, b) => b.emissionShare - a.emissionShare || a.subnet.netuid - b.subnet.netuid);
+  const ranks = new Map<number, SubnetEmissionRankEntry>();
+  ranked.forEach((item, index) => {
+    ranks.set(item.subnet.netuid, { rank: index + 1, share: item.emissionShare });
+  });
+  return ranks;
+}
+
 export function deriveAlphaPriceRanks(
   subnets: Pick<SubnetPoint, "netuid" | "spotPrice">[],
 ) {
