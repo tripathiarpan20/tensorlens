@@ -7,6 +7,9 @@ import {
   deriveRankGateBar,
   resolveMinerShare,
   type ConvictionLockRow,
+  type GammaDepositRow,
+  type GammaEmissionDestination,
+  type GammaSubnetPoolRow,
   type ModeledSubnetPoint,
 } from "./emission-model.ts";
 
@@ -52,6 +55,21 @@ export type LiveSnapshot = {
 export type ConvictionSnapshot = {
   netuid: number | null;
   locks: ConvictionLockRow[];
+  totalItems: number;
+  blockNumber: number;
+  capturedAt: string;
+};
+
+export type GammaSubnetsSnapshot = {
+  subnets: GammaSubnetPoolRow[];
+  totalItems: number;
+  lastActivityBlock: number;
+  capturedAt: string;
+};
+
+export type GammaDepositsSnapshot = {
+  netuid: number | null;
+  deposits: GammaDepositRow[];
   totalItems: number;
   blockNumber: number;
   capturedAt: string;
@@ -341,6 +359,144 @@ export function buildConvictionSnapshot(
   return {
     netuid: requestedNetuid,
     locks,
+    totalItems,
+    blockNumber,
+    capturedAt: timestamps.at(-1) ?? new Date().toISOString(),
+  };
+}
+
+const U64_MAX_BIGINT = 18_446_744_073_709_551_615n;
+
+function parseU64ShareWeight(value: unknown) {
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    try {
+      const raw = BigInt(value.trim());
+      if (raw <= 0n) return 0;
+      if (raw >= U64_MAX_BIGINT) return 1;
+      // Scale to 1e9 precision before Number conversion to keep full accuracy.
+      const scaled = (raw * 1_000_000_000n) / U64_MAX_BIGINT;
+      return Math.min(1, Math.max(0, Number(scaled) / 1_000_000_000));
+    } catch {
+      return 0;
+    }
+  }
+  const num = optionalFinite(value);
+  if (num === null || num <= 0) return 0;
+  return num > 1 ? Math.min(1, num / Number(U64_MAX_BIGINT)) : Math.min(1, num);
+}
+
+function parseGammaEmissionDestinations(value: unknown): GammaEmissionDestination[] {
+  if (!Array.isArray(value)) return [];
+  const destinations: GammaEmissionDestination[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as TaoStatsRecord;
+    const targetNetuid = optionalFinite(record.target_netuid);
+    const share = parseU64ShareWeight(record.share);
+    if (targetNetuid !== null && targetNetuid >= 0 && share > 0) {
+      destinations.push({
+        targetNetuid: Math.trunc(targetNetuid),
+        share,
+      });
+    }
+  }
+  return destinations.sort((a, b) => b.share - a.share || a.targetNetuid - b.targetNetuid);
+}
+
+export function buildGammaSubnetsSnapshot(envelope: TaoStatsEnvelope): GammaSubnetsSnapshot {
+  const rawRows = rows(envelope);
+  const subnets: GammaSubnetPoolRow[] = rawRows
+    .map((row): GammaSubnetPoolRow | null => {
+      const id = optionalFinite(row.netuid);
+      if (id === null || id < 0) return null;
+      const firstMint = optionalFinite(row.first_mint_block);
+      const lastActivity = optionalFinite(row.last_activity_block);
+      const gammaPrice = optionalFinite(row.gamma_price);
+      return {
+        netuid: Math.trunc(id),
+        gammaEnabled: optionalBoolean(row.gamma_enabled),
+        gammaEmissionWhitelisted: optionalBoolean(row.gamma_emission_whitelisted),
+        gammaPrice: gammaPrice !== null && gammaPrice >= 0 ? gammaPrice : null,
+        spotPrice: Math.max(0, finite(row.price)),
+        gammaMinted: Math.max(0, perToken(row.gamma_minted ?? row.gamma_bought)),
+        gammaSpent: Math.max(0, perToken(row.gamma_spent ?? row.gamma_with_services)),
+        gammaOutstanding: Math.max(0, perToken(row.gamma_outstanding ?? row.gamma_unassigned)),
+        gammaLooseBalance: Math.max(0, perToken(row.gamma_loose_balance)),
+        gammaWrittenOff: Math.max(0, perToken(row.gamma_written_off)),
+        taoSpentOnGamma: Math.max(0, perToken(row.tao_spent_on_gamma)),
+        alphaBurnedTotal: Math.max(0, perToken(row.alpha_burned_for_gamma)),
+        alphaBurnedTaoSource: Math.max(0, perToken(row.alpha_burned_for_gamma_tao_source)),
+        alphaBurnedStakeSource: Math.max(0, perToken(row.alpha_burned_for_gamma_stake_source)),
+        depositCount: Math.max(0, Math.trunc(finite(row.deposit_count))),
+        mintCount: Math.max(0, Math.trunc(finite(row.mint_count))),
+        spendCount: Math.max(0, Math.trunc(finite(row.spend_count))),
+        firstMintBlock: firstMint !== null && firstMint >= 0 ? Math.trunc(firstMint) : null,
+        lastActivityBlock: lastActivity !== null && lastActivity >= 0 ? Math.trunc(lastActivity) : null,
+        emissionDestinations: parseGammaEmissionDestinations(row.gamma_emission_shares),
+      };
+    })
+    .filter((row): row is GammaSubnetPoolRow => row !== null)
+    .sort((a, b) => a.netuid - b.netuid);
+
+  const lastActivityBlock = subnets.reduce(
+    (max, row) => Math.max(max, row.lastActivityBlock ?? 0),
+    0,
+  );
+  const totalItemsRaw = optionalFinite(envelope.pagination?.total_items);
+  const totalItems = totalItemsRaw !== null && totalItemsRaw >= subnets.length
+    ? Math.trunc(totalItemsRaw)
+    : subnets.length;
+
+  return {
+    subnets,
+    totalItems,
+    lastActivityBlock,
+    capturedAt: new Date().toISOString(),
+  };
+}
+
+export function buildGammaDepositsSnapshot(
+  envelope: TaoStatsEnvelope,
+  requestedNetuid: number | null = null,
+): GammaDepositsSnapshot {
+  const rawRows = rows(envelope);
+  const deposits: GammaDepositRow[] = rawRows
+    .map((row): GammaDepositRow | null => {
+      const id = optionalFinite(row.netuid);
+      const coldkey = optionalString(row.coldkey);
+      const hotkey = optionalString(row.hotkey);
+      if (id === null || id < 0 || !coldkey || !hotkey) return null;
+      const cap = optionalPerToken(row.daily_spend_cap);
+      const events = Array.isArray(row.change)
+        ? row.change.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        : [];
+      return {
+        netuid: Math.trunc(id),
+        coldkey,
+        hotkey,
+        spender: optionalString(row.spender),
+        balanceGamma: Math.max(0, perToken(row.balance)),
+        spendableNowGamma: Math.max(0, perToken(row.spendable_now)),
+        dailySpendCapGamma: cap,
+        bucketAvailableGamma: Math.max(0, perToken(row.bucket_available)),
+        latestEvents: events,
+        blockNumber: Math.max(0, Math.trunc(finite(row.spendable_block ?? row.block_number))),
+        timestamp: typeof row.timestamp === "string" ? row.timestamp : "",
+      };
+    })
+    .filter((row): row is GammaDepositRow => row !== null)
+    .sort((a, b) => b.balanceGamma - a.balanceGamma || b.spendableNowGamma - a.spendableNowGamma);
+
+  const blockNumber = deposits.reduce((max, row) => Math.max(max, row.blockNumber), 0);
+  const timestamps = deposits.map((row) => row.timestamp).filter(Boolean).sort();
+  const totalItemsRaw = optionalFinite(envelope.pagination?.total_items);
+  const totalItems = totalItemsRaw !== null && totalItemsRaw >= deposits.length
+    ? Math.trunc(totalItemsRaw)
+    : deposits.length;
+
+  return {
+    netuid: requestedNetuid,
+    deposits,
     totalItems,
     blockNumber,
     capturedAt: timestamps.at(-1) ?? new Date().toISOString(),

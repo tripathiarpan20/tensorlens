@@ -14,11 +14,14 @@ import {
   calculateFlowRankingScore,
   calculateGammaEmissionSell,
   calculateGrossAllocationGapUsd,
+  calculateIncomingGammaBuys,
   calculateLegacyPre505TaoShare,
   calculateMinerLiquidation,
   calculateRootBaselineShare,
   calculateSubnetGatePassThrough,
   calculateTaoShare,
+  classifyGammaPoolStatus,
+  computeGammaNetworkTotals,
   computeRateLimitCooldownMs,
   CONVICTION_MIN_SUBNET_AGE_BLOCKS,
   CONVICTION_TAKEOVER_SHARE,
@@ -48,10 +51,17 @@ import {
   rootProportionForAlpha,
   setEmissionWeightSlot,
   solveEmaForTaoShare,
+  summarizeGammaPool,
   validateEmissionWeights,
 } from "../app/emission-model.ts";
 import { INACTIVE_SUBNETS, SUBNETS, V509_FLOW_REPLAY } from "../app/emission-data.ts";
-import { buildConvictionSnapshot, buildLiveSnapshot, LIVE_GATE_RANK } from "../app/taostats-snapshot.ts";
+import {
+  buildConvictionSnapshot,
+  buildGammaDepositsSnapshot,
+  buildGammaSubnetsSnapshot,
+  buildLiveSnapshot,
+  LIVE_GATE_RANK,
+} from "../app/taostats-snapshot.ts";
 
 function point(netuid, emaPrice, minerBurned = 0) {
   return {
@@ -1222,4 +1232,289 @@ test("deriveEmissionRanks orders enabled subnets by modeled emission share and r
     selectedFlowRankOverride: 1,
   }, 51);
   assert.equal(boostedRanks.get(51)?.rank, 1);
+});
+
+test("buildGammaSubnetsSnapshot, buildGammaDepositsSnapshot, and summarizeGammaPool normalize TaoStats /v1/gamma payloads", () => {
+  // u64::MAX * 0.10 = 1844674407370955161
+  const gammaSnap = buildGammaSubnetsSnapshot({
+    data: [
+      {
+        netuid: 3,
+        gamma_enabled: true,
+        gamma_emission_whitelisted: false,
+        gamma_price: "0.0160",
+        price: "0.0170",
+        gamma_minted: "1000500000000", // 1,000.5 Gamma ($1,000.50) in 1e9 raw units
+        gamma_spent: "400200000000", // 400.2 Gamma
+        gamma_outstanding: "600300000000", // 600.3 Gamma
+        gamma_loose_balance: "12500000000", // 12.5 Gamma
+        gamma_written_off: "0",
+        tao_spent_on_gamma: "500000000000", // 500 TAO
+        alpha_burned_for_gamma: "20000000000000", // 20,000 alpha
+        alpha_burned_for_gamma_tao_source: "15000000000000", // 15,000 alpha
+        alpha_burned_for_gamma_stake_source: "4000000000000", // 4,000 alpha (remaining 1,000 = 5% emission)
+        deposit_count: "14",
+        mint_count: "42",
+        spend_count: "180",
+        first_mint_block: 9600000,
+        last_activity_block: 9745000,
+        gamma_emission_shares: [{ target_netuid: 51, share: "1844674407370955161" }],
+      },
+      {
+        netuid: 51,
+        gamma_enabled: true,
+        gamma_emission_whitelisted: true,
+        gamma_price: "0.1020",
+        price: "0.1000",
+        gamma_minted: "0",
+        gamma_spent: "0",
+        gamma_outstanding: "0",
+        gamma_loose_balance: "0",
+        gamma_written_off: "0",
+        tao_spent_on_gamma: "0",
+        alpha_burned_for_gamma: "0",
+        alpha_burned_for_gamma_tao_source: "0",
+        alpha_burned_for_gamma_stake_source: "0",
+        deposit_count: "0",
+        mint_count: "0",
+        spend_count: "0",
+        first_mint_block: null,
+        last_activity_block: null,
+        gamma_emission_shares: [],
+      },
+      {
+        netuid: 99,
+        gamma_enabled: false,
+        gamma_emission_whitelisted: false,
+        gamma_price: null,
+        price: "0.005",
+        gamma_minted: "0",
+        gamma_spent: "0",
+        gamma_outstanding: "0",
+        gamma_loose_balance: "0",
+        gamma_written_off: "0",
+        tao_spent_on_gamma: "0",
+        alpha_burned_for_gamma: "0",
+        alpha_burned_for_gamma_tao_source: "0",
+        alpha_burned_for_gamma_stake_source: "0",
+        deposit_count: "0",
+        mint_count: "0",
+        spend_count: "0",
+        first_mint_block: null,
+        last_activity_block: null,
+        gamma_emission_shares: null,
+      },
+    ],
+    pagination: { total_items: 3 },
+  });
+
+  assert.equal(gammaSnap.subnets.length, 3);
+  assert.equal(gammaSnap.lastActivityBlock, 9745000);
+  const sn3 = gammaSnap.subnets[0];
+  const sn51 = gammaSnap.subnets[1];
+  const sn99 = gammaSnap.subnets[2];
+  assert.equal(sn3.gammaMinted, 1000.5);
+  assert.equal(sn3.gammaSpent, 400.2);
+  assert.equal(sn3.gammaOutstanding, 600.3);
+  assert.equal(sn3.gammaLooseBalance, 12.5);
+  assert.equal(sn3.taoSpentOnGamma, 500);
+  assert.equal(sn3.alphaBurnedTotal, 20_000);
+  assert.equal(sn3.emissionDestinations.length, 1);
+  assert.equal(sn3.emissionDestinations[0].targetNetuid, 51);
+  assert.ok(Math.abs(sn3.emissionDestinations[0].share - 0.1) < 1e-6);
+
+  assert.equal(classifyGammaPoolStatus(sn3).status, "active");
+  assert.equal(classifyGammaPoolStatus(sn51).status, "enabled-idle");
+  assert.equal(classifyGammaPoolStatus(sn99).status, "disabled");
+
+  const sn3Summary = summarizeGammaPool(sn3, gammaSnap.subnets, 3);
+  assert.ok(Math.abs(sn3Summary.utilizationRate - 400.2 / 1000.5) < 1e-9);
+  assert.ok(Math.abs(sn3Summary.taoSourceBurnShare - 0.75) < 1e-9);
+  assert.ok(Math.abs(sn3Summary.stakeSourceBurnShare - 0.20) < 1e-9);
+  assert.ok(Math.abs(sn3Summary.emissionSourceBurnShare - 0.05) < 1e-9);
+  assert.equal(sn3Summary.mintValuationPrice, 0.016);
+
+  const sn51Summary = summarizeGammaPool(sn51, gammaSnap.subnets, 51);
+  assert.equal(sn51Summary.incomingSources.length, 1);
+  assert.equal(sn51Summary.incomingSources[0].sourceNetuid, 3);
+  assert.ok(Math.abs(sn51Summary.incomingSources[0].share - 0.1) < 1e-6);
+  assert.equal(sn51Summary.mintValuationPrice, 0.1);
+
+  const totals = computeGammaNetworkTotals(gammaSnap.subnets);
+  assert.equal(totals.enabledCount, 2);
+  assert.equal(totals.activeCount, 1);
+  assert.equal(totals.whitelistedCount, 1);
+  assert.equal(totals.totalTaoSpent, 500);
+  assert.equal(totals.totalAlphaBurned, 20_000);
+  assert.equal(totals.totalDeposits, 14);
+
+  const depositsSnap = buildGammaDepositsSnapshot({
+    data: [
+      {
+        netuid: 3,
+        coldkey: "5ColdA",
+        hotkey: "5HotA",
+        spender: "5HotA",
+        balance: "120500000000", // 120.5 Gamma
+        spendable_now: "50000000000", // 50.0 Gamma
+        daily_spend_cap: "50000000000",
+        bucket_available: "50000000000",
+        change: ["mint", "spend"],
+        spendable_block: 9745010,
+        timestamp: "2026-12-19T10:00:00Z",
+      },
+      {
+        netuid: 3,
+        coldkey: "5ColdB",
+        hotkey: "5HotB",
+        spender: null,
+        balance: "480000000000", // 480.0 Gamma
+        spendable_now: "480000000000",
+        daily_spend_cap: null,
+        bucket_available: "480000000000",
+        change: ["emission_mint"],
+        spendable_block: 9745012,
+        timestamp: "2026-12-19T10:01:00Z",
+      },
+    ],
+    pagination: { total_items: 2 },
+  }, 3);
+  assert.equal(depositsSnap.netuid, 3);
+  assert.equal(depositsSnap.deposits.length, 2);
+  assert.equal(depositsSnap.deposits[0].coldkey, "5ColdB");
+  assert.equal(depositsSnap.deposits[0].dailySpendCapGamma, null);
+  assert.equal(depositsSnap.deposits[1].dailySpendCapGamma, 50);
+  assert.equal(depositsSnap.blockNumber, 9745012);
+});
+
+test("calculateIncomingGammaBuys aggregates active peer routes and lifts net pressure & maturity crossover", () => {
+  const gammaRows = [
+    {
+      netuid: 76,
+      gammaEnabled: false,
+      gammaEmissionWhitelisted: false,
+      gammaPriceTao: 0.02,
+      spotPrice: 0.02,
+      gammaMinted: 0,
+      gammaSpent: 0,
+      gammaOutstanding: 0,
+      gammaLooseBalance: 0,
+      taoSpentOnGamma: 0,
+      alphaBurnedTotal: 0,
+      alphaBurnedFromTao: 0,
+      alphaBurnedFromStake: 0,
+      alphaBurnedFromEmission: 0,
+      depositCount: 0,
+      mintCount: 0,
+      spendCount: 0,
+      firstMintBlock: null,
+      lastActivityBlock: null,
+      emissionDestinations: [{ targetNetuid: 51, share: 0.03 }],
+    },
+    {
+      netuid: 3,
+      gammaEnabled: true,
+      gammaEmissionWhitelisted: false,
+      gammaPriceTao: 0.015,
+      spotPrice: 0.015,
+      gammaMinted: 0,
+      gammaSpent: 0,
+      gammaOutstanding: 0,
+      gammaLooseBalance: 0,
+      taoSpentOnGamma: 0,
+      alphaBurnedTotal: 0,
+      alphaBurnedFromTao: 0,
+      alphaBurnedFromStake: 0,
+      alphaBurnedFromEmission: 0,
+      depositCount: 0,
+      mintCount: 0,
+      spendCount: 0,
+      firstMintBlock: null,
+      lastActivityBlock: null,
+      emissionDestinations: [{ targetNetuid: 51, share: 0.10 }],
+    },
+    {
+      netuid: 109,
+      gammaEnabled: false,
+      gammaEmissionWhitelisted: false,
+      gammaPriceTao: 0.05,
+      spotPrice: 0.05,
+      gammaMinted: 0,
+      gammaSpent: 0,
+      gammaOutstanding: 0,
+      gammaLooseBalance: 0,
+      taoSpentOnGamma: 0,
+      alphaBurnedTotal: 0,
+      alphaBurnedFromTao: 0,
+      alphaBurnedFromStake: 0,
+      alphaBurnedFromEmission: 0,
+      depositCount: 0,
+      mintCount: 0,
+      spendCount: 0,
+      firstMintBlock: null,
+      lastActivityBlock: null,
+      emissionDestinations: [{ targetNetuid: 51, share: 0.10 }],
+    },
+  ];
+  const peers = [
+    { netuid: 76, name: "Peer 76", spotPrice: 0.02, totalAlpha: 1_000_000, startupMode: false },
+    { netuid: 3, name: "Teutonic", spotPrice: 0.015, totalAlpha: 11_000_000, startupMode: false }, // post-halving alphaRate = 0.5
+    { netuid: 109, name: "Startup 109", spotPrice: 0.05, totalAlpha: 10_000, startupMode: true }, // skipped
+  ];
+
+  const incoming = calculateIncomingGammaBuys(51, gammaRows, peers, 7200);
+  assert.equal(incoming.sources.length, 2, "startup peer should be excluded");
+  // SN3: 0.5 α/blk * 0.10 * 0.015 τ/α * 7200 = 5.4 τ/day
+  // SN76: 1.0 α/blk * 0.03 * 0.02 τ/α * 7200 = 4.32 τ/day
+  assert.equal(incoming.sources[0].sourceNetuid, 3, "should sort descending by daily TAO buy");
+  assert.ok(Math.abs(incoming.sources[0].taoPerDay - 5.4) < 1e-9);
+  assert.equal(incoming.sources[1].sourceNetuid, 76);
+  assert.ok(Math.abs(incoming.sources[1].taoPerDay - 4.32) < 1e-9);
+  assert.ok(Math.abs(incoming.totalTaoPerDay - 9.72) < 1e-9);
+  assert.ok(Math.abs(incoming.totalTaoPerBlock - 9.72 / 7200) < 1e-12);
+
+  // Incoming Gamma buys raise netBuyTaoPerDay and netPositiveRootProp in projectRootPropMaturity.
+  const x = deriveNetworkRootStakeWeight(SUBNETS);
+  const baseProj = projectRootPropMaturity({
+    currentAlpha: 260_600,
+    currentRootProportion: 0.7954,
+    rootStakeWeight: x,
+    taoPerBlock: 120 / 7200,
+    spotPrice: 0.0283,
+    minerShare: 0.41,
+    minerBurn: 0,
+    targetRootProportion: 0.133,
+  });
+  const boostedProj = projectRootPropMaturity({
+    currentAlpha: 260_600,
+    currentRootProportion: 0.7954,
+    rootStakeWeight: x,
+    taoPerBlock: 120 / 7200,
+    spotPrice: 0.0283,
+    minerShare: 0.41,
+    minerBurn: 0,
+    incomingGammaBuyTaoPerBlock: incoming.totalTaoPerBlock,
+    targetRootProportion: 0.133,
+  });
+  assert.ok(Math.abs((boostedProj.currentNetBuyTaoPerDay - baseProj.currentNetBuyTaoPerDay) - 9.72) < 1e-6);
+  assert.ok(boostedProj.netPositiveRootProp > baseProj.netPositiveRootProp);
+  assert.ok(
+    boostedProj.netPositiveDays !== null && baseProj.netPositiveDays !== null
+    && boostedProj.netPositiveDays < baseProj.netPositiveDays,
+  );
+
+  // If incoming Gamma buys alone exceed sell pressure, netPositiveRootProp reaches 1 (immediately net-positive).
+  const strongBoost = projectRootPropMaturity({
+    currentAlpha: 260_600,
+    currentRootProportion: 0.7954,
+    rootStakeWeight: x,
+    taoPerBlock: 120 / 7200,
+    spotPrice: 0.0283,
+    minerShare: 0.41,
+    minerBurn: 0,
+    incomingGammaBuyTaoPerBlock: 200 / 7200,
+    targetRootProportion: 0.133,
+  });
+  assert.equal(strongBoost.netPositiveRootProp, 1);
+  assert.equal(strongBoost.netPositiveDays, 0);
 });

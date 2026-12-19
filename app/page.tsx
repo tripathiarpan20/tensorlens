@@ -31,10 +31,13 @@ import {
   calculateEmissionRouting,
   calculateEmissionSplitBreakdown,
   calculateGammaEmissionSell,
+  calculateIncomingGammaBuys,
   calculateLegacyPre505TaoShare,
   calculateMinerLiquidation,
   calculateSubnetGatePassThrough,
   calculateTaoShare,
+  classifyGammaPoolStatus,
+  computeGammaNetworkTotals,
   computeRateLimitCooldownMs,
   CONVICTION_MIN_SUBNET_AGE_BLOCKS,
   CONVICTION_TAKEOVER_SHARE,
@@ -59,6 +62,7 @@ import {
   resolveSubnetEmissionWeights,
   setEmissionWeightSlot,
   solveEmaForTaoShare,
+  summarizeGammaPool,
   TAOSTATS_FREE_TIER_LIMIT,
   TAOSTATS_RATE_LIMIT_WINDOW_MS,
   validateEmissionWeights,
@@ -69,20 +73,29 @@ import {
   type EmissionWeights,
   type FlowGateOptions,
   type FlowRankMode,
+  type GammaSubnetPoolRow,
   type MaturityRegime,
   type ModeledSubnetPoint,
   type RootPropMaturityProjection,
 } from "./emission-model";
-import type { ConvictionSnapshot, LiveSnapshot } from "./taostats-snapshot";
+import type {
+  ConvictionSnapshot,
+  GammaDepositsSnapshot,
+  GammaSubnetsSnapshot,
+  LiveSnapshot,
+} from "./taostats-snapshot";
 
 type SurfaceMode = "alpha" | "pressure";
-type WorkspaceTab = "surfaces" | "maturity" | "conviction";
+type WorkspaceTab = "surfaces" | "maturity" | "conviction" | "gamma";
+type GammaTableFilter = "all" | "active" | "enabled" | "whitelisted" | "routing";
+type GammaTableSort = "minted" | "spent" | "outstanding" | "tao-spent" | "netuid";
 
 function surfaceValue(
   mode: SurfaceMode,
   subnet: SubnetPoint,
   burn: number,
   taoShare: number,
+  incomingGammaBuyTaoPerBlock = 0,
 ) {
   const alphaRate = alphaEmissionRate(subnet.totalAlpha);
   const taoPerBlock = taoShare * BLOCK_EMISSION_TAO;
@@ -104,7 +117,8 @@ function surfaceValue(
     resolveGammaShare(subnet.gammaShare, 0),
     subnet.spotPrice,
   );
-  return (routing.chainBuyTao - minerLiquidation.minerTao - gammaSell.gammaTao) * BLOCKS_PER_DAY;
+  const incomingGammaBuy = Math.max(0, incomingGammaBuyTaoPerBlock);
+  return (routing.chainBuyTao + incomingGammaBuy - minerLiquidation.minerTao - gammaSell.gammaTao) * BLOCKS_PER_DAY;
 }
 
 function shortAddress(value: string | null | undefined) {
@@ -141,6 +155,14 @@ function compactUnsignedUsd(value: number) {
   if (amount >= 1_000_000) return `$${(amount / 1_000_000).toFixed(2)}m`;
   if (amount >= 1_000) return `$${(amount / 1_000).toFixed(1)}k`;
   return `$${amount.toFixed(0)}`;
+}
+
+function compactGamma(value: number) {
+  const amount = Math.max(0, Number.isFinite(value) ? value : 0);
+  if (amount >= 1_000_000) return `$${(amount / 1_000_000).toFixed(2)}m`;
+  if (amount >= 1_000) return `$${(amount / 1_000).toFixed(1)}k`;
+  if (amount >= 10) return `$${amount.toFixed(1)}`;
+  return `$${amount.toFixed(2)}`;
 }
 
 function compactAlpha(value: number) {
@@ -701,6 +723,7 @@ function IsometricSurface({
   share,
   derivedShare,
   maxShare,
+  incomingGammaBuyTaoPerBlock = 0,
 }: {
   mode: SurfaceMode;
   subnets: SubnetPoint[];
@@ -711,6 +734,7 @@ function IsometricSurface({
   share: number;
   derivedShare: number;
   maxShare: number;
+  incomingGammaBuyTaoPerBlock?: number;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dragRef = useRef<{ x: number; y: number; action: "rotate" | "pan" } | null>(null);
@@ -747,7 +771,7 @@ function IsometricSurface({
     for (let yi = 0; yi <= steps; yi++) {
       values[yi] = [];
       for (let xi = 0; xi <= steps; xi++) {
-        const value = surfaceValue(mode, subnet, xi / steps, (yi / steps) * maxShare);
+        const value = surfaceValue(mode, subnet, xi / steps, (yi / steps) * maxShare, incomingGammaBuyTaoPerBlock);
         values[yi][xi] = value;
         minValue = Math.min(minValue, value);
         maxValue = Math.max(maxValue, value);
@@ -921,7 +945,7 @@ function IsometricSurface({
         maxShare,
         calculateLegacyPre505TaoShare(subnets, gateBar, gateExponent, subnet.netuid, pathBurn),
       );
-      const legacyValue = surfaceValue(mode, subnet, pathBurn, legacyShare);
+      const legacyValue = surfaceValue(mode, subnet, pathBurn, legacyShare, incomingGammaBuyTaoPerBlock);
       const point = project(
         pathBurn,
         maxShare ? legacyShare / maxShare : 0,
@@ -941,7 +965,7 @@ function IsometricSurface({
     ctx.beginPath();
     for (let i = 0; i <= 80; i++) {
       const pathBurn = i / 80;
-      const pathValue = surfaceValue(mode, subnet, pathBurn, clampedDerivedShare);
+      const pathValue = surfaceValue(mode, subnet, pathBurn, clampedDerivedShare, incomingGammaBuyTaoPerBlock);
       const point = project(
         pathBurn,
         maxShare ? clampedDerivedShare / maxShare : 0,
@@ -958,7 +982,7 @@ function IsometricSurface({
     ctx.shadowBlur = 0;
 
     const clampedShare = Math.min(maxShare, Math.max(0, share));
-    const markerValue = surfaceValue(mode, subnet, burn, clampedShare);
+    const markerValue = surfaceValue(mode, subnet, burn, clampedShare, incomingGammaBuyTaoPerBlock);
     const marker = project(
       burn,
       maxShare ? clampedShare / maxShare : 0,
@@ -1002,7 +1026,7 @@ function IsometricSurface({
       "#ffffff",
       -1,
     );
-  }, [burn, derivedShare, gateBar, gateExponent, maxShare, mode, share, sizeTick, subnet, subnets, view]);
+  }, [burn, derivedShare, gateBar, gateExponent, incomingGammaBuyTaoPerBlock, maxShare, mode, share, sizeTick, subnet, subnets, view]);
 
   const resetView = () => setView({ yaw: -Math.PI / 4, pitch: 0.9, zoom: 1, panX: 0, panY: 0 });
 
@@ -1246,12 +1270,14 @@ export default function Home() {
   ).length);
   const defaultGateRank = snapshot?.gateRank ?? FALLBACK_GATE_RANK;
   const effectiveGateRank = gateRank === 0 ? 0 : Math.min(gateRank, availableGateRanks);
+  const [flowGatePreview, setFlowGatePreview] = useState(false);
   const [flowGateTemperature, setFlowGateTemperature] = useState(FLOW_GATE_DEFAULT_TEMPERATURE);
   const [maturityLambdaPct, setMaturityLambdaPct] = useState(FLOW_MATURITY_DEFAULT_LAMBDA * 100);
   const [flowRankMode, setFlowRankMode] = useState<FlowRankMode>("v600-sqrt-pool");
   const [flowRankOverride, setFlowRankOverride] = useState<number | null>(null);
   const [pendingPctOverride, setPendingPctOverride] = useState<number | null>(null);
   const maturityLambda = maturityLambdaPct / 100;
+  const activeMaturityLambda = flowGatePreview ? maturityLambda : 0;
   const flowMidpoint = effectiveGateRank === 0 ? defaultGateRank : effectiveGateRank;
   const hasCustomFlowParams = flowGateTemperature !== FLOW_GATE_DEFAULT_TEMPERATURE
     || maturityLambdaPct !== FLOW_MATURITY_DEFAULT_LAMBDA * 100
@@ -1260,6 +1286,11 @@ export default function Home() {
     || pendingPctOverride !== null;
   // Derive from the loaded network, never the moving burn, price, or per-subnet flow scenario.
   const gateBar = useMemo(() => effectiveGateRank === 0 ? 0
+    : effectiveGateRank === defaultGateRank && activeMaturityLambda === 0
+      ? snapshot?.gateBar ?? FALLBACK_GATE_BAR
+      : deriveRankGateBar(modelSubnets, effectiveGateRank, activeMaturityLambda),
+  [activeMaturityLambda, defaultGateRank, effectiveGateRank, modelSubnets, snapshot]);
+  const previewFlowGateBar = useMemo(() => effectiveGateRank === 0 ? 0
     : effectiveGateRank === defaultGateRank && maturityLambda === 0
       ? snapshot?.gateBar ?? FALLBACK_GATE_BAR
       : deriveRankGateBar(modelSubnets, effectiveGateRank, maturityLambda),
@@ -1267,17 +1298,27 @@ export default function Home() {
   const gateExponent = snapshot?.gateExponent ?? FALLBACK_GATE_EXPONENT;
   const networkFlowGateOptions = useMemo<FlowGateOptions>(() => ({
     priceGateEnabled: effectiveGateRank !== 0,
+    flowGateEnabled: flowGatePreview,
+    flowGateMidpoint: flowMidpoint,
+    flowGateTemperature,
+    maturityLambda: activeMaturityLambda,
+    flowRankMode,
+  }), [activeMaturityLambda, effectiveGateRank, flowGatePreview, flowGateTemperature, flowMidpoint, flowRankMode]);
+  const flowGateOptions = useMemo<FlowGateOptions>(() => ({
+    ...networkFlowGateOptions,
+    selectedFlowRankOverride: flowGatePreview ? flowRankOverride : null,
+    selectedPendingFractionOverride: flowGatePreview && pendingPctOverride !== null ? pendingPctOverride / 100 : null,
+  }), [flowGatePreview, flowRankOverride, networkFlowGateOptions, pendingPctOverride]);
+  const previewFlowGateOptions = useMemo<FlowGateOptions>(() => ({
+    priceGateEnabled: effectiveGateRank !== 0,
     flowGateEnabled: true,
     flowGateMidpoint: flowMidpoint,
     flowGateTemperature,
     maturityLambda,
     flowRankMode,
-  }), [effectiveGateRank, flowGateTemperature, flowMidpoint, flowRankMode, maturityLambda]);
-  const flowGateOptions = useMemo<FlowGateOptions>(() => ({
-    ...networkFlowGateOptions,
     selectedFlowRankOverride: flowRankOverride,
     selectedPendingFractionOverride: pendingPctOverride !== null ? pendingPctOverride / 100 : null,
-  }), [flowRankOverride, networkFlowGateOptions, pendingPctOverride]);
+  }), [effectiveGateRank, flowGateTemperature, flowMidpoint, flowRankMode, flowRankOverride, maturityLambda, pendingPctOverride]);
   const emissionRanks = useMemo(
     () => deriveEmissionRanks(modelSubnets, gateBar, gateExponent, networkFlowGateOptions),
     [gateBar, gateExponent, modelSubnets, networkFlowGateOptions],
@@ -1401,7 +1442,7 @@ export default function Home() {
   );
   const [rootPropScenarioEnabled, setRootPropScenarioEnabled] = useState(false);
   const [hypotheticalRootPropPct, setHypotheticalRootPropPct] = useState(referenceSubnet.rootProportion * 100);
-  const effectiveRootPropOverride = rootPropScenarioEnabled && activeTab !== "conviction"
+  const effectiveRootPropOverride = rootPropScenarioEnabled && activeTab !== "conviction" && activeTab !== "gamma"
     ? Math.min(1, Math.max(0.05, hypotheticalRootPropPct / 100))
     : null;
   const hypotheticalTotalAlpha = effectiveRootPropOverride !== null
@@ -1544,6 +1585,17 @@ export default function Home() {
   const [convictionFilter, setConvictionFilter] = useState<"all" | "owner" | "challengers">("all");
   const [expandedHotkeys, setExpandedHotkeys] = useState<Record<string, boolean>>({});
   const [copiedAddress, setCopiedAddress] = useState<string | null>(null);
+  const gammaInFlightRef = useRef(false);
+  const gammaDepositsInFlightRef = useRef<number | null>(null);
+  const [gammaSnapshot, setGammaSnapshot] = useState<GammaSubnetsSnapshot | null>(null);
+  const [gammaStatus, setGammaStatus] = useState<"idle" | "cooldown" | "loading" | "live" | "error">("idle");
+  const [gammaError, setGammaError] = useState("");
+  const [gammaReadyAtMs, setGammaReadyAtMs] = useState<number | null>(null);
+  const [gammaDepositsCache, setGammaDepositsCache] = useState<Record<number, GammaDepositsSnapshot>>({});
+  const [gammaDepositsStatus, setGammaDepositsStatus] = useState<"idle" | "loading" | "live" | "error">("idle");
+  const [gammaDepositsError, setGammaDepositsError] = useState("");
+  const [gammaTableFilter, setGammaTableFilter] = useState<GammaTableFilter>("all");
+  const [gammaTableSort, setGammaTableSort] = useState<GammaTableSort>("minted");
 
   const burn = burnPercent / 100;
   const derivedTaoShare = calculateTaoShare(
@@ -1563,6 +1615,14 @@ export default function Home() {
     priceOnlyGateBar,
     gateExponent,
     selectedSubnet.netuid,
+  );
+  const previewFlowTaoShare = calculateTaoShare(
+    scenarioSubnets,
+    previewFlowGateBar,
+    gateExponent,
+    selectedSubnet.netuid,
+    0,
+    previewFlowGateOptions,
   );
   const taoShare = emissionsCurrentlyOff
     ? 0
@@ -1624,10 +1684,19 @@ export default function Home() {
   const liquidityTaoPerDay = liquidityTaoPerBlock * BLOCKS_PER_DAY;
   const chainBuyTaoPerDay = chainBuyTaoPerBlock * BLOCKS_PER_DAY;
   const chainBuyUsdPerDay = chainBuyTaoPerDay * taoUsdRate;
+  const gammaRows = useMemo(() => gammaSnapshot?.subnets ?? [], [gammaSnapshot]);
+  const incomingGammaBuys = useMemo(
+    () => calculateIncomingGammaBuys(selectedSubnet.netuid, gammaRows, allSubnets, BLOCKS_PER_DAY),
+    [allSubnets, gammaRows, selectedSubnet.netuid],
+  );
+  const incomingGammaBuyTaoPerBlock = incomingGammaBuys.totalTaoPerBlock;
+  const incomingGammaBuyTaoPerDay = incomingGammaBuys.totalTaoPerDay;
+  const incomingGammaBuyUsdPerDay = incomingGammaBuyTaoPerDay * taoUsdRate;
   const minerLiquidationTaoPerDay = minerLiquidation.minerTao * BLOCKS_PER_DAY;
   const gammaSellTaoPerDay = gammaSell.gammaTao * BLOCKS_PER_DAY;
   const gammaSellUsdPerDay = gammaSellTaoPerDay * taoUsdRate;
-  const netBuyTaoPerBlock = chainBuyTaoPerBlock - minerLiquidation.minerTao - gammaSell.gammaTao;
+  const netGammaFlowTaoPerDay = incomingGammaBuyTaoPerDay - gammaSellTaoPerDay;
+  const netBuyTaoPerBlock = chainBuyTaoPerBlock + incomingGammaBuyTaoPerBlock - minerLiquidation.minerTao - gammaSell.gammaTao;
   const netBuyTaoPerDay = netBuyTaoPerBlock * BLOCKS_PER_DAY;
   const netBuyUsdPerDay = netBuyTaoPerDay * taoUsdRate;
   const chainBuyShare = taoPerBlock > 0 ? chainBuyTaoPerBlock / taoPerBlock : 0;
@@ -1673,6 +1742,7 @@ export default function Home() {
       minerShare,
       minerBurn: burn,
       gammaShare,
+      incomingGammaBuyTaoPerBlock,
       recycleShare: effectiveMaturityRecycle,
       poolLiquidityTaxRate: maturityPoolTaxPct / 100,
       regime: maturityRegime,
@@ -1746,8 +1816,11 @@ export default function Home() {
   const scenarioCrossoverRootProp = rawCrossoverRatio !== null
     ? Math.min(1, Math.max(0, rawCrossoverRatio))
     : null;
+  const incomingGammaBuyRatio = selectedSubnet.spotPrice > 0 && alphaRate > 0
+    ? incomingGammaBuyTaoPerBlock / (selectedSubnet.spotPrice * alphaRate)
+    : 0;
   const scenarioNetPositiveRootProp = rawCrossoverRatio !== null
-    ? rawCrossoverRatio - minerShare * (1 - burn) - gammaShare
+    ? rawCrossoverRatio + incomingGammaBuyRatio - minerShare * (1 - burn) - gammaShare
     : null;
   const crossoverTargetPct = scenarioCrossoverRootProp !== null && scenarioCrossoverRootProp < 0.999
     ? Math.min(80, Math.max(5, Number((scenarioCrossoverRootProp * 100).toFixed(1))))
@@ -1804,6 +1877,7 @@ export default function Home() {
     BLOCKS_PER_DAY,
   );
   const referenceNetBuyTaoPerDay = chainBuyTaoPerDay
+    + incomingGammaBuyTaoPerDay
     - referenceSplitBreakdown.minerPostBurnTaoPerDay
     - referenceSplitBreakdown.gammaSlotTaoPerDay;
   const netBuyDeltaTaoPerDay = netBuyTaoPerDay - referenceNetBuyTaoPerDay;
@@ -1845,6 +1919,84 @@ export default function Home() {
       Math.max(0, ((TAOSTATS_RATE_LIMIT_WINDOW_MS - Math.max(0, convictionReadyAtMs - nowMs)) / TAOSTATS_RATE_LIMIT_WINDOW_MS) * 100),
     )
     : 0;
+  const gammaCooldownSeconds = gammaReadyAtMs !== null
+    ? Math.max(0, Math.ceil((gammaReadyAtMs - nowMs) / 1_000))
+    : 0;
+  const gammaCooldownProgressPct = gammaReadyAtMs !== null
+    ? Math.min(
+      100,
+      Math.max(0, ((TAOSTATS_RATE_LIMIT_WINDOW_MS - Math.max(0, gammaReadyAtMs - nowMs)) / TAOSTATS_RATE_LIMIT_WINDOW_MS) * 100),
+    )
+    : 0;
+  const gammaRowByNetuid = useMemo(
+    () => new Map(gammaRows.map((row) => [row.netuid, row])),
+    [gammaRows],
+  );
+  const subnetByNetuid = useMemo(
+    () => new Map(allSubnets.map((subnet) => [subnet.netuid, subnet])),
+    [allSubnets],
+  );
+  const selectedGammaPool: GammaSubnetPoolRow | null = gammaRowByNetuid.get(selectedSubnet.netuid) ?? null;
+  const selectedGammaSummary = useMemo(
+    () => summarizeGammaPool(selectedGammaPool, gammaRows, selectedSubnet.netuid, selectedSubnet.spotPrice),
+    [gammaRows, selectedGammaPool, selectedSubnet.netuid, selectedSubnet.spotPrice],
+  );
+  const gammaNetworkTotals = useMemo(
+    () => computeGammaNetworkTotals(gammaRows),
+    [gammaRows],
+  );
+  const selectedGammaDeposits = gammaDepositsCache[selectedSubnet.netuid] ?? null;
+  const gammaLeaderboardEntries = useMemo(() => {
+    const netuids = new Set<number>([
+      ...allSubnets.map((subnet) => subnet.netuid),
+      ...gammaRows.map((row) => row.netuid),
+    ]);
+    const combined = [...netuids].map((id) => {
+      const subnet = subnetByNetuid.get(id) ?? null;
+      const pool = gammaRowByNetuid.get(id) ?? null;
+      const status = classifyGammaPoolStatus(pool);
+      const outgoingGammaShare = resolveGammaShare(subnet?.gammaShare, 0);
+      const hasEmissionRouting = outgoingGammaShare > 0.0005 || (pool?.emissionDestinations.length ?? 0) > 0;
+      return {
+        netuid: id,
+        name: subnet?.name ?? `Subnet ${id}`,
+        spotPrice: pool && pool.spotPrice > 0 ? pool.spotPrice : (subnet?.spotPrice ?? 0),
+        outgoingGammaShare,
+        hasEmissionRouting,
+        pool,
+        status,
+      };
+    });
+    const filtered = combined.filter((entry) => {
+      if (gammaTableFilter === "active") return entry.status.status === "active";
+      if (gammaTableFilter === "enabled") return entry.pool?.gammaEnabled === true;
+      if (gammaTableFilter === "whitelisted") return entry.pool?.gammaEmissionWhitelisted === true;
+      if (gammaTableFilter === "routing") return entry.hasEmissionRouting;
+      return true;
+    });
+    return filtered.sort((a, b) => {
+      if (gammaTableSort === "netuid") return a.netuid - b.netuid;
+      if (gammaTableSort === "spent") {
+        return (b.pool?.gammaSpent ?? -1) - (a.pool?.gammaSpent ?? -1)
+          || (b.pool?.gammaMinted ?? -1) - (a.pool?.gammaMinted ?? -1)
+          || a.netuid - b.netuid;
+      }
+      if (gammaTableSort === "outstanding") {
+        return (b.pool?.gammaOutstanding ?? -1) - (a.pool?.gammaOutstanding ?? -1)
+          || (b.pool?.gammaMinted ?? -1) - (a.pool?.gammaMinted ?? -1)
+          || a.netuid - b.netuid;
+      }
+      if (gammaTableSort === "tao-spent") {
+        return (b.pool?.taoSpentOnGamma ?? -1) - (a.pool?.taoSpentOnGamma ?? -1)
+          || (b.pool?.gammaMinted ?? -1) - (a.pool?.gammaMinted ?? -1)
+          || a.netuid - b.netuid;
+      }
+      // Default: minted descending, then outgoing gamma emission share, then netuid
+      return (b.pool?.gammaMinted ?? -1) - (a.pool?.gammaMinted ?? -1)
+        || b.outgoingGammaShare - a.outgoingGammaShare
+        || a.netuid - b.netuid;
+    });
+  }, [allSubnets, gammaRowByNetuid, gammaRows, gammaTableFilter, gammaTableSort, subnetByNetuid]);
 
   const recordApiCalls = useCallback((count: number, atMs = Date.now()) => {
     const cutoff = atMs - TAOSTATS_RATE_LIMIT_WINDOW_MS * 2;
@@ -1964,10 +2116,145 @@ export default function Home() {
     snapshot,
   ]);
 
+  const fetchGammaSubnetsNow = useCallback(async (keyOverride?: string) => {
+    const trimmedKey = (keyOverride ?? apiKey).trim();
+    if (!trimmedKey || gammaInFlightRef.current) return;
+    gammaInFlightRef.current = true;
+    setGammaReadyAtMs(null);
+    setGammaStatus("loading");
+    setGammaError("");
+    const callTime = Date.now();
+    recordApiCalls(1, callTime);
+    try {
+      const response = await fetch("/api/taostats/gamma", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ apiKey: trimmedKey, mode: "subnets" }),
+      });
+      const result = (await response.json()) as GammaSubnetsSnapshot & { error?: string };
+      if (response.status === 429) {
+        const retryAt = Date.now() + TAOSTATS_RATE_LIMIT_WINDOW_MS + 1_000;
+        recordApiCalls(TAOSTATS_FREE_TIER_LIMIT, Date.now());
+        setNowMs(Date.now());
+        setGammaReadyAtMs(retryAt);
+        setGammaStatus("cooldown");
+        setGammaError(result.error ?? "TaoStats rate limit reached (5 req/min). Waiting 60s for the next API window.");
+        return;
+      }
+      if (response.status === 401) {
+        setApiKeyStatus("invalid");
+        setApiKeyMessage(result.error ?? "API key rejected by TaoStats.");
+        setGammaStatus("error");
+        setGammaError(result.error ?? "API key rejected by TaoStats.");
+        return;
+      }
+      if (!response.ok || !Array.isArray(result.subnets)) {
+        throw new Error(result.error ?? "TaoStats returned an invalid Gamma subnets payload.");
+      }
+      setGammaSnapshot(result);
+      setGammaStatus("live");
+      setGammaError("");
+    } catch (error) {
+      setGammaStatus("error");
+      setGammaError(
+        error instanceof Error && error.message
+          ? error.message
+          : "Could not load TaoStats Gamma pool status.",
+      );
+    } finally {
+      gammaInFlightRef.current = false;
+    }
+  }, [apiKey, recordApiCalls]);
+
+  const scheduleGammaSubnetsFetch = useCallback((
+    options?: { bypassCooldown?: boolean; keyOverride?: string },
+  ) => {
+    const trimmedKey = (options?.keyOverride ?? apiKey).trim();
+    if (!trimmedKey) return;
+    if (options?.bypassCooldown) {
+      void fetchGammaSubnetsNow(trimmedKey);
+      return;
+    }
+    const now = Date.now();
+    const cooldownMs = computeRateLimitCooldownMs(apiCallLogRef.current, now, { neededCalls: 1 });
+    if (cooldownMs <= 0) {
+      void fetchGammaSubnetsNow(trimmedKey);
+      return;
+    }
+    setNowMs(now);
+    setGammaReadyAtMs(now + cooldownMs);
+    setGammaStatus("cooldown");
+    setGammaError("");
+  }, [apiKey, fetchGammaSubnetsNow]);
+
+  const ensureGammaLoaded = useCallback(() => {
+    if (!snapshot || !apiKey.trim() || apiKeyStatus === "invalid") return;
+    if (gammaSnapshot) return;
+    if (gammaStatus === "loading") return;
+    if (gammaStatus === "cooldown" && gammaReadyAtMs !== null) return;
+    scheduleGammaSubnetsFetch();
+  }, [apiKey, apiKeyStatus, gammaReadyAtMs, gammaSnapshot, gammaStatus, scheduleGammaSubnetsFetch, snapshot]);
+
+  const fetchGammaDepositsNow = useCallback(async (netuid: number) => {
+    const trimmedKey = apiKey.trim();
+    if (!trimmedKey || gammaDepositsInFlightRef.current === netuid) return;
+    const now = Date.now();
+    const cooldownMs = computeRateLimitCooldownMs(apiCallLogRef.current, now, { neededCalls: 1 });
+    if (cooldownMs > 0) {
+      setGammaDepositsStatus("error");
+      setGammaDepositsError(`TaoStats 5 req/min window is full — wait ${Math.ceil(cooldownMs / 1_000)}s and retry.`);
+      return;
+    }
+    gammaDepositsInFlightRef.current = netuid;
+    setGammaDepositsStatus("loading");
+    setGammaDepositsError("");
+    recordApiCalls(1, now);
+    try {
+      const response = await fetch("/api/taostats/gamma", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ apiKey: trimmedKey, mode: "deposits", netuid }),
+      });
+      const result = (await response.json()) as GammaDepositsSnapshot & { error?: string };
+      if (response.status === 429) {
+        recordApiCalls(TAOSTATS_FREE_TIER_LIMIT, Date.now());
+        setGammaDepositsStatus("error");
+        setGammaDepositsError(result.error ?? "TaoStats rate limit reached (5 req/min). Wait 60s and retry.");
+        return;
+      }
+      if (response.status === 401) {
+        setApiKeyStatus("invalid");
+        setApiKeyMessage(result.error ?? "API key rejected by TaoStats.");
+        setGammaDepositsStatus("error");
+        setGammaDepositsError(result.error ?? "API key rejected by TaoStats.");
+        return;
+      }
+      if (!response.ok || !Array.isArray(result.deposits)) {
+        throw new Error(result.error ?? "TaoStats returned an invalid Gamma deposits payload.");
+      }
+      setGammaDepositsCache((current) => ({ ...current, [netuid]: result }));
+      setGammaDepositsStatus("live");
+      setGammaDepositsError("");
+    } catch (error) {
+      setGammaDepositsStatus("error");
+      setGammaDepositsError(
+        error instanceof Error && error.message
+          ? error.message
+          : "Could not load open Gamma deposits.",
+      );
+    } finally {
+      if (gammaDepositsInFlightRef.current === netuid) {
+        gammaDepositsInFlightRef.current = null;
+      }
+    }
+  }, [apiKey, recordApiCalls]);
+
   const openWorkspaceTab = (tab: WorkspaceTab) => {
     setActiveTab(tab);
     if (tab === "conviction") {
       ensureConvictionForSubnet(selectedNetuid);
+    } else if (tab === "gamma") {
+      ensureGammaLoaded();
     }
   };
 
@@ -2039,6 +2326,13 @@ export default function Home() {
     }
     setSnapshotReadyAtMs(null);
     setConvictionReadyAtMs(null);
+    setGammaReadyAtMs(null);
+    setGammaSnapshot(null);
+    setGammaDepositsCache({});
+    setGammaStatus("idle");
+    setGammaDepositsStatus("idle");
+    setGammaError("");
+    setGammaDepositsError("");
     setApiKeyStatus("loading");
     setApiKeyMessage("");
     const callTime = Date.now();
@@ -2082,8 +2376,9 @@ export default function Home() {
       setSelectedNetuid(nextSubnet.netuid);
       setBurnPercent(nextSubnet.minerBurned * 100);
       setApiKeyStatus("live");
-      // Minute 1 used 5/5 snapshot calls; schedule Minute 2 conviction locks call automatically.
+      // Minute 1 used 5/5 snapshot calls; schedule Minute 2 conviction + Gamma routes automatically (2/5 calls).
       scheduleConvictionFetch(nextSubnet.netuid, { keyOverride: trimmedKey });
+      scheduleGammaSubnetsFetch({ keyOverride: trimmedKey });
     } catch (error) {
       setApiKeyStatus("invalid");
       setApiKeyMessage(
@@ -2092,16 +2387,31 @@ export default function Home() {
           : "Key rejected, data incomplete, or TaoStats unreachable.",
       );
     }
-  }, [apiKey, clearTaoShareScenario, recordApiCalls, resetPriceScenario, resetSplitScenario, scheduleConvictionFetch, selectedNetuid]);
+  }, [apiKey, clearTaoShareScenario, recordApiCalls, resetPriceScenario, resetSplitScenario, scheduleConvictionFetch, scheduleGammaSubnetsFetch, selectedNetuid]);
 
   // 500ms ticker active only while a TaoStats rate-limit cooldown is counting down.
   useEffect(() => {
-    if (convictionReadyAtMs === null && snapshotReadyAtMs === null) return;
+    if (convictionReadyAtMs === null && snapshotReadyAtMs === null && gammaReadyAtMs === null) return;
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
     }, 500);
     return () => window.clearInterval(timer);
-  }, [convictionReadyAtMs, snapshotReadyAtMs]);
+  }, [convictionReadyAtMs, gammaReadyAtMs, snapshotReadyAtMs]);
+
+  // Auto-fire queued Gamma subnets call once its 60s cooldown expires.
+  useEffect(() => {
+    if (gammaReadyAtMs === null) return;
+    const delayMs = Math.max(0, gammaReadyAtMs - Date.now());
+    const timer = window.setTimeout(() => {
+      if (!apiKey.trim()) {
+        setGammaReadyAtMs(null);
+        setGammaStatus("idle");
+        return;
+      }
+      void fetchGammaSubnetsNow();
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [apiKey, fetchGammaSubnetsNow, gammaReadyAtMs]);
 
   // Auto-fire Minute-2 conviction call once its 60s cooldown expires.
   useEffect(() => {
@@ -2143,6 +2453,7 @@ export default function Home() {
           <a href="#alpha-surface" onClick={() => setActiveTab("surfaces")}>Alpha cap</a>
           <a href="#root-prop-maturity" onClick={() => setActiveTab("maturity")}>Root prop maturity</a>
           <a href="#conviction-locks" onClick={() => openWorkspaceTab("conviction")}>Conviction locks</a>
+          <a href="#gamma-pool" onClick={() => openWorkspaceTab("gamma")}>Gamma pool</a>
           <a href="#method" onClick={() => setActiveTab("surfaces")}>Method</a>
         </div>
         <div className="nav-meta"><span className={`pulse ${snapshot ? "" : "fallback"}`} /> FINNEY · {snapshot ? "LIVE" : "FALLBACK"}</div>
@@ -2151,7 +2462,7 @@ export default function Home() {
       <header className="hero">
         <div className="eyebrow">BITTENSOR EMISSIONS LAB / 01 · RELEASE 505–509</div>
         <h1>See where emission<br /><em>value diverges.</em></h1>
-        <p>Model how EMA-driven TAO shares, Release 509&apos;s credited-flow gate &amp; matured-price discount, miner burn (UID 0), eTAO splits and outgoing Gamma emission reshape a subnet&apos;s TAO allocation, miner value, capped liquidity injection and chain-buy surplus — using one coherent TaoStats snapshot when connected. Reflects Bittensor Release 505–509 (miner burn no longer cuts TAO share, the 33% miner floor / burn+recycle cap are lifted, and v509 applies a composable 3-stage pipeline combining matured EMA price, the price gate, and the credited-flow rank gate). Calculations focus on miner emission liquidation and chain-executed Gamma emission sells, excluding other factors such as owner emission allocation and validator emission allocation.</p>
+        <p>Model how EMA-driven TAO shares, miner burn (UID 0), eTAO splits, chain-executed Gamma flows, and an optional preview of Release 509&apos;s credited-flow gate reshape a subnet&apos;s TAO allocation, miner value, capped liquidity injection and chain-buy surplus — using one coherent TaoStats snapshot when connected. Defaults to live Finney emissions (Release 505–509 Price Gate with <code>FlowGateEnabled = false, λ = 0</code> while V509 accumulators mature, matching TaoStats) with a toggle to preview post-activation TaoFlow V2. Calculations focus on miner emission liquidation, chain-executed Gamma emission sells, and chain-executed Gamma buys from other subnets, excluding other factors such as owner emission allocation and validator emission allocation.</p>
       </header>
 
       <section className="selector-band is-primary-selector" aria-label="Choose a subnet">
@@ -2162,7 +2473,7 @@ export default function Home() {
             {disabledSubnets.length > 0
               ? `, ${disabledSubnets.length} emissions off / for sale`
               : " · connect a TaoStats key to also load live emission-disabled & startup subnets for sale"}
-            ); under v505–v509, TAO shares combine matured EMA price, the θ price gate, and the credited-flow rank gate (pre-v505 also scaled by 1 − MinerBurned).
+            ); live Finney TAO shares currently run the v505 θ price gate while V509 flow accumulators mature (switch to Preview V509 Flow Gate below to add matured EMA price + credited-flow rank scaling; pre-v505 also scaled by 1 − MinerBurned).
           </p>
           <div className="subnet-filter-row" role="group" aria-label="Filter and sort subnets">
             <button
@@ -2371,7 +2682,7 @@ export default function Home() {
           onKeyDown={(event) => {
             if (event.key === "ArrowRight") {
               event.preventDefault();
-              openWorkspaceTab("surfaces");
+              openWorkspaceTab("gamma");
             } else if (event.key === "ArrowLeft") {
               event.preventDefault();
               openWorkspaceTab("maturity");
@@ -2392,6 +2703,39 @@ export default function Home() {
             )}
           </strong>
           <small>Owner locks · 18% takeover bar · usurper watch</small>
+        </button>
+        <button
+          id="tab-gamma"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "gamma"}
+          aria-controls="panel-gamma"
+          className={`workspace-tab ${activeTab === "gamma" ? "is-active" : ""}`}
+          onClick={() => openWorkspaceTab("gamma")}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowRight") {
+              event.preventDefault();
+              openWorkspaceTab("surfaces");
+            } else if (event.key === "ArrowLeft") {
+              event.preventDefault();
+              openWorkspaceTab("conviction");
+            }
+          }}
+        >
+          <span>04</span>
+          <strong className="workspace-tab-title">
+            Gamma Pool
+            {gammaStatus === "cooldown" && gammaReadyAtMs !== null && (
+              <em className="tab-pill is-cooldown">WAIT {gammaCooldownSeconds}s</em>
+            )}
+            {gammaStatus === "loading" && (
+              <em className="tab-pill is-loading">SYNCING</em>
+            )}
+            {selectedGammaPool && selectedGammaSummary.poolStatus === "active" && (
+              <em className="tab-pill is-gamma">ACTIVE</em>
+            )}
+          </strong>
+          <small>Minted · spent · deposits · emission routing</small>
         </button>
       </div>
 
@@ -2527,7 +2871,7 @@ export default function Home() {
         </section>
       )}
 
-      {activeTab !== "conviction" && (
+      {activeTab !== "conviction" && activeTab !== "gamma" && (
       <section className={`price-scenario ${priceEnabled && validTargetPrice ? "is-active" : ""}`} aria-label="Alpha price scenario">
         <div className="price-scenario-head">
           <label className="price-toggle">
@@ -2750,12 +3094,14 @@ export default function Home() {
                   </small>
                 </article>
                 <article>
-                  <span>RANK-{effectiveGateRank} PRICE × FLOW GATES</span>
+                  <span>{flowGatePreview ? `RANK-${effectiveGateRank} PRICE × FLOW GATES` : `RANK-${effectiveGateRank} PRICE GATE`}</span>
                   <b className={gatePassInfo.combinedGatePassThrough >= 0.75 ? "is-pos" : ""}>
                     {(gatePassInfo.combinedGatePassThrough * 100).toFixed(1)}%
                   </b>
                   <small>
-                    Price {(gatePassInfo.priceGatePassThrough * 100).toFixed(1)}% × Flow {(gatePassInfo.flowGatePassThrough * 100).toFixed(1)}% ({gatePassInfo.flowRank !== null ? `#${gatePassInfo.flowRank}` : "unranked"}, T={flowGateTemperature})
+                    {flowGatePreview
+                      ? `Price ${(gatePassInfo.priceGatePassThrough * 100).toFixed(1)}% × Flow ${(gatePassInfo.flowGatePassThrough * 100).toFixed(1)}% (${gatePassInfo.flowRank !== null ? `#${gatePassInfo.flowRank}` : "unranked"}, T=${flowGateTemperature})`
+                      : `Live Finney · Flow Gate off (dᵢ ${(gatePassInfo.demandShare * 100).toFixed(2)}% vs θ ${(gateBar * 100).toFixed(2)}%)`}
                   </small>
                 </article>
                 <article>
@@ -2831,7 +3177,7 @@ export default function Home() {
       </section>
       )}
 
-      {activeTab !== "conviction" && (
+      {activeTab !== "conviction" && activeTab !== "gamma" && (
       <section className="split-scenario root-prop-scenario" aria-label="Hypothetical root proportion scenario">
         <div className="split-head">
           <label className="price-toggle">
@@ -3484,6 +3830,397 @@ export default function Home() {
         </section>
       )}
 
+      {activeTab === "gamma" && (
+        <section
+          id="panel-gamma"
+          role="tabpanel"
+          aria-labelledby="tab-gamma"
+          className="conviction-tab-panel gamma-tab-panel"
+        >
+          {(!snapshot || !apiKey.trim()) && (
+            <div className="conviction-banner is-offline" role="status">
+              <div className="conviction-banner-body">
+                <span className="conviction-banner-eyebrow">TAOSTATS API KEY REQUIRED FOR LIVE GAMMA POOL METRICS</span>
+                <strong>Connect a TaoStats API key to load live Gamma pool status across every subnet</strong>
+                <p>
+                  One single <code>/v1/gamma/subnets</code> call loads live minting status, Gamma minted, Gamma spent, open deposits, TAO spent, alpha burned (TAO vs. stake), and destination emission routes for <strong>all subnets at once</strong>. Outgoing Gamma emission splits from the loaded snapshot are already shown below.
+                </p>
+              </div>
+              <button type="button" className="conviction-cta-btn" onClick={openApiKeyDock}>
+                Connect TaoStats API key ↗
+              </button>
+            </div>
+          )}
+
+          {snapshot && apiKey.trim() && gammaStatus === "cooldown" && gammaReadyAtMs !== null && (
+            <div className="conviction-banner is-cooldown" role="status" aria-live="polite">
+              <div className="conviction-banner-body">
+                <span className="conviction-banner-eyebrow">TAOSTATS 5 REQ/MIN RATE-LIMIT WINDOW</span>
+                <strong>Awaiting next TaoStats API window for all-subnet Gamma pools · {gammaCooldownSeconds}s</strong>
+                <p>
+                  A single <code>/v1/gamma/subnets</code> call loads every subnet&apos;s Gamma pool at once and will fire automatically when the cooldown finishes{gammaError ? ` (${gammaError})` : "."}
+                </p>
+                <div className="conviction-cooldown-bar" role="progressbar" aria-valuenow={Math.round(gammaCooldownProgressPct)} aria-valuemin={0} aria-valuemax={100} aria-label="Gamma rate-limit cooldown progress">
+                  <span style={{ width: `${gammaCooldownProgressPct}%` }} />
+                </div>
+              </div>
+              <button
+                type="button"
+                className="conviction-cta-btn is-secondary"
+                onClick={() => scheduleGammaSubnetsFetch({ bypassCooldown: true })}
+              >
+                Fetch now (paid key)
+              </button>
+            </div>
+          )}
+
+          {snapshot && apiKey.trim() && gammaStatus === "loading" && (
+            <div className="conviction-banner is-loading" role="status" aria-live="polite">
+              <div className="conviction-banner-body">
+                <span className="conviction-banner-eyebrow">LIVE TAOSTATS FETCH · 1 CALL FOR ALL SUBNETS</span>
+                <strong>Loading Gamma pool status for all subnets…</strong>
+                <p>Querying <code>/v1/gamma/subnets?limit=200</code>.</p>
+              </div>
+            </div>
+          )}
+
+          {snapshot && apiKey.trim() && gammaStatus === "error" && gammaError && (
+            <div className="conviction-banner is-error" role="alert">
+              <div className="conviction-banner-body">
+                <span className="conviction-banner-eyebrow">GAMMA POOL FETCH FAILED</span>
+                <strong>{gammaError}</strong>
+                <p>Check your TaoStats API key or wait for the 60-second rate-limit window before retrying.</p>
+              </div>
+              <button
+                type="button"
+                className="conviction-cta-btn"
+                onClick={() => scheduleGammaSubnetsFetch()}
+              >
+                Retry Gamma fetch
+              </button>
+            </div>
+          )}
+
+          <div id="gamma-pool" className="conviction-kpi-grid" aria-label={`Gamma pool summary for subnet ${selectedSubnet.netuid}`}>
+            <article>
+              <span>SN{selectedSubnet.netuid} GAMMA POOL STATUS</span>
+              <b className={
+                selectedGammaSummary.poolStatus === "active"
+                  ? "is-pos"
+                  : selectedGammaSummary.poolStatus === "disabled"
+                    ? "is-alert"
+                    : selectedGammaSummary.poolStatus === "enabled-idle"
+                      ? "is-warn"
+                      : ""
+              }>
+                {selectedGammaSummary.poolStatusLabel.toUpperCase()}
+              </b>
+              <small>
+                {selectedGammaPool
+                  ? `${selectedGammaPool.gammaEmissionWhitelisted ? "Whitelisted emission target" : "Not emission-whitelisted"} · ${selectedGammaPool.gammaPrice !== null ? `Gamma oracle ${selectedGammaPool.gammaPrice.toFixed(5)} τ` : "No oracle price"}${selectedGammaSummary.priceSpreadPct !== null ? ` (${selectedGammaSummary.priceSpreadPct >= 0 ? "+" : ""}${(selectedGammaSummary.priceSpreadPct * 100).toFixed(1)}% vs spot)` : ""}`
+                  : "Connect a TaoStats key to query /v1/gamma/subnets"}
+              </small>
+            </article>
+            <article>
+              <span>TOTAL GAMMA MINTED</span>
+              <b>{selectedGammaPool ? compactGamma(selectedGammaPool.gammaMinted) : "—"}</b>
+              <small>
+                {selectedGammaPool
+                  ? `${selectedGammaPool.mintCount.toLocaleString()} mints · ${compactTao(selectedGammaPool.taoSpentOnGamma)} TAO spent · ${compactAlpha(selectedGammaPool.alphaBurnedTotal)} burned (${(selectedGammaSummary.taoSourceBurnShare * 100).toFixed(0)}% TAO · ${(selectedGammaSummary.stakeSourceBurnShare * 100).toFixed(0)}% stake${selectedGammaSummary.emissionSourceBurnShare > 0.005 ? ` · ${(selectedGammaSummary.emissionSourceBurnShare * 100).toFixed(0)}% emission` : ""})`
+                  : "All-time USD-valued Gamma minted via alpha burns"}
+              </small>
+            </article>
+            <article>
+              <span>SPENT VS OUTSTANDING</span>
+              <b className={selectedGammaPool && selectedGammaPool.gammaSpent > 0 ? "is-pos" : ""}>
+                {selectedGammaPool ? `${compactGamma(selectedGammaPool.gammaSpent)} spent` : "—"}
+              </b>
+              <small>
+                {selectedGammaPool
+                  ? `${(selectedGammaSummary.utilizationRate * 100).toFixed(1)}% utilized (${selectedGammaPool.spendCount.toLocaleString()} spends) · ${compactGamma(selectedGammaPool.gammaOutstanding)} in ${selectedGammaPool.depositCount.toLocaleString()} open deposits${selectedGammaPool.gammaLooseBalance > 0.01 ? ` · ${compactGamma(selectedGammaPool.gammaLooseBalance)} loose` : ""}`
+                  : "Tracks service consumption vs. unspent deposit balances"}
+              </small>
+            </article>
+            <article>
+              <span>GAMMA EMISSION ROUTING</span>
+              <b className={gammaShare > 0 ? "is-gamma" : ""}>
+                {(gammaShare * 100).toFixed(1)}% outgoing
+              </b>
+              <small>
+                {selectedGammaSummary.outgoingDestinations.length > 0
+                  ? `Routes to ${selectedGammaSummary.outgoingDestinations.map((d) => `SN${d.targetNetuid} (${(d.share * 100).toFixed(1)}%)`).join(", ")}`
+                  : gammaShare > 0
+                    ? `${compactTao(gammaSellTaoPerDay)}/d auto-sold on AMM (${compactUnsignedUsd(gammaSellUsdPerDay)}/d)`
+                    : "0% outgoing Gamma emission configured"}
+                {selectedGammaSummary.incomingSources.length > 0
+                  ? ` · Incoming from ${selectedGammaSummary.incomingSources.map((s) => `SN${s.sourceNetuid} (${(s.share * 100).toFixed(1)}%)`).join(", ")}`
+                  : ""}
+              </small>
+            </article>
+          </div>
+
+          <section className="model-shell conviction-shell gamma-shell" aria-label="Network-wide Gamma pool status across subnets">
+            <div className="model-head">
+              <div>
+                <span className="section-index">04</span>
+                <h2>Subnet Gamma pool status</h2>
+                <p>
+                  {gammaSnapshot
+                    ? `${gammaNetworkTotals.activeCount} active pools · ${gammaNetworkTotals.enabledCount}/${gammaNetworkTotals.subnetCount} enabled · ${gammaNetworkTotals.whitelistedCount} whitelisted · ${compactGamma(gammaNetworkTotals.totalMintedGamma)} minted · ${compactGamma(gammaNetworkTotals.totalSpentGamma)} spent (${(gammaNetworkTotals.utilizationRate * 100).toFixed(1)}%) · ${compactTao(gammaNetworkTotals.totalTaoSpent)} TAO spent`
+                    : `Showing ${allSubnets.length} loaded subnets (outgoing Gamma emission weights from snapshot · connect TaoStats key for live /v1/gamma/subnets pool balances)`}
+                </p>
+              </div>
+              <div className="conviction-head-actions">
+                {snapshot && apiKey.trim() && (
+                  <>
+                    <button
+                      type="button"
+                      className="conviction-refresh-btn"
+                      disabled={gammaStatus === "loading"}
+                      onClick={() => scheduleGammaSubnetsFetch()}
+                    >
+                      {gammaStatus === "loading" ? "Loading…" : gammaSnapshot ? "Refresh all pools ↻" : "Load live Gamma pools ↻"}
+                    </button>
+                    <button
+                      type="button"
+                      className="conviction-refresh-btn is-gamma-btn"
+                      disabled={gammaDepositsStatus === "loading"}
+                      onClick={() => void fetchGammaDepositsNow(selectedSubnet.netuid)}
+                    >
+                      {gammaDepositsStatus === "loading"
+                        ? `Loading SN${selectedSubnet.netuid}…`
+                        : selectedGammaDeposits
+                          ? `Refresh SN${selectedSubnet.netuid} deposits (${selectedGammaDeposits.totalItems})`
+                          : `Inspect SN${selectedSubnet.netuid} open deposits`}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="conviction-toolbar">
+              <div className="conviction-filter-group" role="group" aria-label="Filter Gamma pools">
+                {([
+                  { id: "all", label: `All (${allSubnets.length})` },
+                  { id: "active", label: `Active (${gammaNetworkTotals.activeCount})` },
+                  { id: "enabled", label: `Enabled (${gammaNetworkTotals.enabledCount})` },
+                  { id: "whitelisted", label: `Whitelisted (${gammaNetworkTotals.whitelistedCount})` },
+                  { id: "routing", label: "Emission-routing" },
+                ] as const).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`conviction-filter-btn ${gammaTableFilter === item.id ? "is-active" : ""}`}
+                    aria-pressed={gammaTableFilter === item.id}
+                    onClick={() => setGammaTableFilter(item.id)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              <div className="conviction-filter-group" role="group" aria-label="Sort Gamma pools">
+                {([
+                  { id: "minted", label: "Sort: Minted" },
+                  { id: "spent", label: "Sort: Spent" },
+                  { id: "outstanding", label: "Sort: Outstanding" },
+                  { id: "tao-spent", label: "Sort: TAO Spent" },
+                  { id: "netuid", label: "Sort: NetUID" },
+                ] as const).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`conviction-filter-btn ${gammaTableSort === item.id ? "is-active" : ""}`}
+                    aria-pressed={gammaTableSort === item.id}
+                    onClick={() => setGammaTableSort(item.id)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {gammaDepositsError && (
+              <div className="gamma-inline-alert" role="alert">
+                SN{selectedSubnet.netuid} deposits: {gammaDepositsError}
+              </div>
+            )}
+
+            {selectedGammaDeposits && (
+              <div className="gamma-deposits-drawer" aria-label={`Open Gamma deposits on SN${selectedSubnet.netuid}`}>
+                <div className="gamma-deposits-head">
+                  <strong>
+                    SN{selectedSubnet.netuid} · {selectedSubnet.name} OPEN GAMMA DEPOSITS ({selectedGammaDeposits.deposits.length} of {selectedGammaDeposits.totalItems})
+                  </strong>
+                  <small>
+                    {selectedGammaDeposits.blockNumber > 0 ? `Block #${selectedGammaDeposits.blockNumber.toLocaleString()} · ` : ""}
+                    Ordered by largest current Gamma balance
+                  </small>
+                </div>
+                {selectedGammaDeposits.deposits.length === 0 ? (
+                  <p className="gamma-deposits-empty">No open Gamma deposits found on SN{selectedSubnet.netuid}.</p>
+                ) : (
+                  <div className="conviction-table-wrap">
+                    <table className="conv-subtable">
+                      <thead>
+                        <tr>
+                          <th>#</th>
+                          <th>Coldkey</th>
+                          <th>Deposit Hotkey</th>
+                          <th>Balance</th>
+                          <th>Spendable Now</th>
+                          <th>Daily Cap</th>
+                          <th>Latest Event</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {selectedGammaDeposits.deposits.slice(0, 25).map((dep, idx) => (
+                          <tr key={`${dep.coldkey}-${dep.hotkey}-${idx}`}>
+                            <td>{idx + 1}</td>
+                            <td>
+                              <div className="conv-key-cell">
+                                <code title={dep.coldkey}>{shortAddress(dep.coldkey)}</code>
+                                <button type="button" className="copy-key-btn is-dark" onClick={() => copyAddress(dep.coldkey)}>
+                                  {copiedAddress === dep.coldkey ? "✓" : "Copy"}
+                                </button>
+                              </div>
+                            </td>
+                            <td>
+                              <div className="conv-key-cell">
+                                <code title={dep.hotkey}>{shortAddress(dep.hotkey)}</code>
+                                <button type="button" className="copy-key-btn is-dark" onClick={() => copyAddress(dep.hotkey)}>
+                                  {copiedAddress === dep.hotkey ? "✓" : "Copy"}
+                                </button>
+                              </div>
+                            </td>
+                            <td><strong>{compactGamma(dep.balanceGamma)}</strong></td>
+                            <td>{compactGamma(dep.spendableNowGamma)}</td>
+                            <td>{dep.dailySpendCapGamma !== null ? `${compactGamma(dep.dailySpendCapGamma)}/d` : "No cap"}</td>
+                            <td>{dep.latestEvents.length > 0 ? dep.latestEvents.join(", ") : "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="conviction-body">
+              {gammaLeaderboardEntries.length === 0 ? (
+                <div className="conviction-empty">
+                  <strong>No subnets match this Gamma filter</strong>
+                  <p>
+                    {gammaSnapshot
+                      ? "Switch back to All subnets to inspect every pool."
+                      : "Connect a TaoStats API key and load live Gamma pools to filter by active mints, enabled status, or whitelist."}
+                  </p>
+                </div>
+              ) : (
+                <div className="conviction-table-wrap">
+                  <table className="conviction-table">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>Subnet</th>
+                        <th>Pool Status</th>
+                        <th>Gamma vs Spot</th>
+                        <th>Minted</th>
+                        <th>Spent / Util</th>
+                        <th>Outstanding</th>
+                        <th>TAO Spent / <span className="sym-lower">α</span> Burned</th>
+                        <th>Emission <span className="sym-lower">γ</span></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {gammaLeaderboardEntries.map((entry, idx) => {
+                        const isSelected = entry.netuid === selectedSubnet.netuid;
+                        const pool = entry.pool;
+                        const utilPct = pool && pool.gammaMinted > 0
+                          ? Math.min(100, (pool.gammaSpent / pool.gammaMinted) * 100)
+                          : 0;
+                        return (
+                          <tr
+                            key={entry.netuid}
+                            className={`conviction-row gamma-pool-row ${isSelected ? "is-selected-gamma" : ""}`}
+                            onClick={() => selectSubnet(entry.netuid)}
+                          >
+                            <td className="conv-rank">#{idx + 1}</td>
+                            <td>
+                              <strong>SN{entry.netuid} · {entry.name}</strong>
+                              <em>{isSelected ? "Selected subnet" : "Click to inspect"}</em>
+                            </td>
+                            <td>
+                              <span className={`gamma-status-pill is-${entry.status.status}`}>
+                                {entry.status.label}
+                              </span>
+                              {pool?.gammaEmissionWhitelisted && (
+                                <span className="conv-subtag">Whitelisted target</span>
+                              )}
+                            </td>
+                            <td>
+                              <strong>{pool?.gammaPrice !== null && pool?.gammaPrice !== undefined ? `${pool.gammaPrice.toFixed(5)} τ` : "—"}</strong>
+                              <em>Spot {entry.spotPrice.toFixed(5)} τ</em>
+                            </td>
+                            <td>
+                              <strong>{pool ? compactGamma(pool.gammaMinted) : "—"}</strong>
+                              <em>{pool ? `${pool.mintCount.toLocaleString()} mints` : "Live feed needed"}</em>
+                            </td>
+                            <td>
+                              <strong>{pool ? compactGamma(pool.gammaSpent) : "—"}</strong>
+                              <em>{pool ? `${utilPct.toFixed(1)}% · ${pool.spendCount.toLocaleString()} spends` : "—"}</em>
+                            </td>
+                            <td>
+                              <strong>{pool ? compactGamma(pool.gammaOutstanding) : "—"}</strong>
+                              <em>{pool ? `${pool.depositCount.toLocaleString()} deposits${pool.gammaLooseBalance > 0.01 ? ` + ${compactGamma(pool.gammaLooseBalance)} loose` : ""}` : "—"}</em>
+                            </td>
+                            <td>
+                              <strong>{pool ? compactTao(pool.taoSpentOnGamma) : "—"}</strong>
+                              <em>{pool ? `${compactAlpha(pool.alphaBurnedTotal)} burned` : "—"}</em>
+                            </td>
+                            <td>
+                              <strong>{entry.outgoingGammaShare > 0.0005 ? `${(entry.outgoingGammaShare * 100).toFixed(1)}%` : "0%"}</strong>
+                              <em>
+                                {pool && pool.emissionDestinations.length > 0
+                                  ? pool.emissionDestinations.map((d) => `→SN${d.targetNetuid} ${(d.share * 100).toFixed(0)}%`).join(", ")
+                                  : entry.outgoingGammaShare > 0.0005 ? "Auto-sold at epoch" : "None"}
+                              </em>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </section>
+
+          <section className="conviction-rules-card" aria-label="How Bittensor Gamma pools and minting work">
+            <article>
+              <span>01 · MINT WITH FRESH TAO</span>
+              <strong>100% immediate V509/V600 flow credit</strong>
+              <p>
+                <code>btcli tx mint-gamma --netuid {selectedSubnet.netuid} --hotkey &lt;hk&gt; --amount-tao &lt;tao&gt;</code> buys and burns SN{selectedSubnet.netuid} alpha at <code>min(gamma_price, spot)</code>, crediting $1 = 1 Gamma and earning immediate flow credit.
+              </p>
+            </article>
+            <article>
+              <span>02 · BURN EXISTING STAKE</span>
+              <strong>Releases pending flow credit without double-counting</strong>
+              <p>
+                <code>btcli tx mint-gamma-with-stake --netuid {selectedSubnet.netuid} --hotkey &lt;hk&gt; --origin-hotkey &lt;val&gt; --amount-alpha &lt;amt&gt;</code> burns staked alpha permanently into non-refundable service credits.
+              </p>
+            </article>
+            <article>
+              <span>03 · SPEND &amp; UTILIZATION</span>
+              <strong>Real revenue vs. idle deposit balances</strong>
+              <p>
+                Deposits are spent fee-free by the deposit hotkey via <code>btcli tx spend-gamma</code>, destroying spent Gamma. High <strong>Spent / Minted</strong> utilization distinguishes real service demand from parked balances.
+              </p>
+            </article>
+          </section>
+        </section>
+      )}
+
       {activeTab === "maturity" && maturityProjection && (
         <section
           id="panel-maturity"
@@ -3653,7 +4390,7 @@ export default function Home() {
                           ? hasTaoShareOverride
                             ? `Hypothetical TAO jump active: ${sharePercent.toFixed(3)}% vs ${derivedSharePercent.toFixed(3)}% EMA-derived${impliedOverrideEma ? ` (implies ~${impliedOverrideEma.emaPrice.toFixed(4)} τ EMA${impliedOverrideEma.cappedByProtocol ? ", above 1.0 τ cap" : ""})` : ""}. Miner burn affects miner sell only (${compactTao(totalTaoPerDay)}/d TAO · ${compactTao(minerLiquidationTaoPerDay)}/d miner sell).`
                             : `Hypothetical TAO emission unlocked — slide to test a TAO share jump above or below ${derivedSharePercent.toFixed(3)}% EMA-derived.`
-                          : `Decoupled (v505; pre-v505 linked burn → TAO): miner burn cuts miner sell only; TAO emission stays locked to EMA + θ + v509 Flow #${gatePassInfo.flowRank ?? "—"} unless hypothetical jump is enabled (${compactTao(totalTaoPerDay)}/d TAO · ${compactTao(minerLiquidationTaoPerDay)}/d miner sell).`}
+                          : `Decoupled (v505; pre-v505 linked burn → TAO): miner burn cuts miner sell only; TAO emission stays locked to ${flowGatePreview ? `EMA + θ + v509 Flow #${gatePassInfo.flowRank ?? "—"} (preview)` : "live EMA + θ price gate (Flow Gate off)"} unless hypothetical jump is enabled (${compactTao(totalTaoPerDay)}/d TAO · ${compactTao(minerLiquidationTaoPerDay)}/d miner sell).`}
                   </p>
                 </div>
 
@@ -4023,14 +4760,17 @@ export default function Home() {
 
       {activeTab === "surfaces" && (
         <div id="panel-surfaces" role="tabpanel" aria-labelledby="tab-surfaces">
-      <section className="selector-band is-secondary-selector flow-gate-band is-flow-active" aria-label="Network theta gate and V509 flow gate visualization">
+      <section className={`selector-band is-secondary-selector flow-gate-band ${flowGatePreview ? "is-flow-active" : ""}`} aria-label="Network theta gate and V509 flow gate visualization">
         <div className="gate-top-row">
           <div>
             <span>NETWORK THETA GATE &amp; V509 FLOW GATE · VISUALIZATION <em className="ownership-tag is-chain">Chain-controlled</em></span>
             <p id="gate-description">Applies to every subnet and both emission surfaces. The price midpoint stays fixed as scenario sliders move.</p>
-            <p role="status">{effectiveGateRank === 0 ? "Price gate off · matured EMA demand passes 100% into the V509 flow gate."
-              : `Rank ${effectiveGateRank} midpoint · θ ${(gateBar * 100).toFixed(3)}% of ${maturityLambda > 0 ? "matured " : ""}EMA demand (v505+; pre-v505 used burn-adjusted demand).`}</p>
-            <p>Controlled by the chain (governance/root) — subnet owners cannot change the price or flow gates. Changing settings here is purely for visualisation (Finney currently runs rank {defaultGateRank}, compiled default 32).</p>
+            <p role="status">{effectiveGateRank === 0
+              ? flowGatePreview
+                ? "Price gate off · matured EMA demand passes 100% into the V509 flow gate preview."
+                : "Price gate off · EMA demand passes 100% (live Finney Flow Gate is off)."
+              : `Rank ${effectiveGateRank} midpoint · θ ${(gateBar * 100).toFixed(3)}% of ${activeMaturityLambda > 0 ? "matured " : ""}EMA demand (v505+; pre-v505 used burn-adjusted demand).`}</p>
+            <p>Controlled by the chain (governance/root) — subnet owners cannot change the price or flow gates. Changing settings here is purely for visualisation (Finney currently runs rank {defaultGateRank}, compiled default 32, with <code>FlowGateEnabled = false</code> while V509 accumulators mature).</p>
           </div>
           <label>
             <span className="sr-only">Theta gate rank</span>
@@ -4050,10 +4790,38 @@ export default function Home() {
         <div className="v509-flow-bar">
           <div className="v509-flow-head">
             <div className="v509-toggle">
-              <strong>V509 Flow Gate · Active</strong> (<code>FlowGateEnabled</code> · <code>FlowPriceMaturityLambda</code>)
+              {flowGatePreview ? (
+                <><strong>V509 Flow Gate · Preview</strong> (<code>FlowGateEnabled = true</code> · <code>FlowPriceMaturityLambda</code>)</>
+              ) : (
+                <><strong>Live Finney · Price Gate only</strong> (<code>FlowGateEnabled = false</code> · <code>λ = 0</code>)</>
+              )}
             </div>
-            {hasCustomFlowParams && (
-              <div className="v509-preset-actions">
+            <div className="v509-preset-actions">
+              <div className="v509-mode-switch" role="group" aria-label="Emission gate mode">
+                <button
+                  type="button"
+                  className={`v509-mode-btn ${!flowGatePreview ? "is-active" : ""}`}
+                  aria-pressed={!flowGatePreview}
+                  onClick={() => {
+                    setFlowGatePreview(false);
+                    clearTaoShareScenario();
+                  }}
+                >
+                  Live (Price Gate)
+                </button>
+                <button
+                  type="button"
+                  className={`v509-mode-btn ${flowGatePreview ? "is-active is-preview" : ""}`}
+                  aria-pressed={flowGatePreview}
+                  onClick={() => {
+                    setFlowGatePreview(true);
+                    clearTaoShareScenario();
+                  }}
+                >
+                  Preview V509 Flow Gate
+                </button>
+              </div>
+              {flowGatePreview && hasCustomFlowParams && (
                 <button
                   type="button"
                   className="price-preset-btn"
@@ -4061,15 +4829,23 @@ export default function Home() {
                 >
                   Reset flow defaults (T=50, λ=1)
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
           <p className="v509-flow-summary">
-            Active 3-stage pipeline: <code>wᵢ = matured_priceᵢ × price_gate × flow_gate</code> · SN{selectedSubnet.netuid} {gatePassInfo.flowRank !== null ? <>ranks <strong>#{gatePassInfo.flowRank}/{gatePassInfo.totalFlowRanked}</strong></> : "is unranked"} (credited {compactSignedTao(gatePassInfo.creditedTao)}{gatePassInfo.flowFromReplay ? `, ${FLOW_REPLAY_CAPTURE} replay #${FLOW_REPLAY_BLOCK.toLocaleString()}` : ", live"}) · price-only {(priceOnlyTaoShare * 100).toFixed(2)}% → modeled <strong>{(derivedTaoShare * 100).toFixed(2)}%</strong>. Drivers: TAO sequestration (60d decay / 30d maturity), short countervoting, conviction locks, and immediate Gamma revenue credit (on-chain V509 records accumulators now while governance tunes parameters).
+            {flowGatePreview ? (
+              <>
+                Previewing post-activation 3-stage pipeline: <code>wᵢ = matured_priceᵢ × price_gate × flow_gate</code> · SN{selectedSubnet.netuid} {gatePassInfo.flowRank !== null ? <>ranks <strong>#{gatePassInfo.flowRank}/{gatePassInfo.totalFlowRanked}</strong></> : "is unranked"} (credited {compactSignedTao(gatePassInfo.creditedTao)}{gatePassInfo.flowFromReplay ? `, ${FLOW_REPLAY_CAPTURE} replay #${FLOW_REPLAY_BLOCK.toLocaleString()}` : ", live"}) · live price-only {(priceOnlyTaoShare * 100).toFixed(2)}% → preview <strong>{(derivedTaoShare * 100).toFixed(2)}%</strong>. Drivers: TAO sequestration (60d decay / 30d maturity), short countervoting, conviction locks, and immediate Gamma revenue credit.
+              </>
+            ) : (
+              <>
+                Matches live Finney &amp; TaoStats today: V509 is recording on-chain flow accumulators in the background, but flow-gated emissions remain disabled until governance activates them. SN{selectedSubnet.netuid} live Price-Only share: <strong>{(derivedTaoShare * 100).toFixed(2)}%</strong>{modeledEmissionRank !== undefined ? ` (Emission rank #${modeledEmissionRank})` : ""} · V509 preview (T={flowGateTemperature}, λ={maturityLambda.toFixed(2)}, flow rank {gatePassInfo.flowRank !== null ? `#${gatePassInfo.flowRank}/${gatePassInfo.totalFlowRanked}` : "—"}): <strong>{(previewFlowTaoShare * 100).toFixed(2)}%</strong>.
+              </>
+            )}
           </p>
 
-          <div id="v509-flow-controls" className="v509-flow-controls">
+          {flowGatePreview && <div id="v509-flow-controls" className="v509-flow-controls">
             <div className="v509-controls-grid">
               <div className="v509-control-cell">
                 <div className="v509-control-top">
@@ -4278,14 +5054,14 @@ export default function Home() {
                 <small>{gatePassInfo.flowRank !== null ? `Rank #${gatePassInfo.flowRank} of ${gatePassInfo.totalFlowRanked} · score ${gatePassInfo.rankingScore.toFixed(2)}` : "No flow rank"}</small>
               </article>
               <article>
-                <span>PRICE-ONLY → V509 SHARE</span>
+                <span>PRICE-ONLY → V509 PREVIEW</span>
                 <b className={derivedTaoShare >= priceOnlyTaoShare ? "is-pos" : "is-neg"}>
                   {(priceOnlyTaoShare * 100).toFixed(2)}% → {(derivedTaoShare * 100).toFixed(2)}%
                 </b>
                 <small>{modeledEmissionRank !== undefined ? `Emission rank #${modeledEmissionRank} · ` : ""}{compactSignedTao((derivedTaoShare - priceOnlyTaoShare) * BLOCK_EMISSION_TAO * BLOCKS_PER_DAY)}/d Δ TAO inflow</small>
               </article>
             </div>
-          </div>
+          </div>}
         </div>
       </section>
 
@@ -4492,9 +5268,13 @@ export default function Home() {
           <div>
             <span className="section-index">01</span>
             <h2>Net chain-buy pressure</h2>
-            <p>{gammaShare > 0
-              ? "Gross chain-buy TAO − 100% miner liquidation − chain-executed Gamma emission sell · τ / day"
-              : "Gross chain-buy TAO − 100% miner-emission liquidation · τ / day"}</p>
+            <p>{incomingGammaBuyTaoPerDay > 0 && gammaShare > 0
+              ? "Gross chain-buy TAO + incoming Gamma buys − 100% miner liquidation − outgoing Gamma sell · τ / day"
+              : incomingGammaBuyTaoPerDay > 0
+                ? "Gross chain-buy TAO + incoming peer Gamma buys − 100% miner-emission liquidation · τ / day"
+                : gammaShare > 0
+                  ? "Gross chain-buy TAO − 100% miner liquidation − chain-executed Gamma emission sell · τ / day"
+                  : "Gross chain-buy TAO − 100% miner-emission liquidation · τ / day"}</p>
           </div>
           <div className={`cap-badge ${emissionsCurrentlyOff ? "" : netBuyTaoPerBlock > 0 ? "is-buying" : netBuyTaoPerBlock < 0 ? "is-selling" : ""}`}>
             {emissionsCurrentlyOff
@@ -4513,6 +5293,7 @@ export default function Home() {
             share={taoShare}
             derivedShare={derivedTaoShare}
             maxShare={maxShare}
+            incomingGammaBuyTaoPerBlock={incomingGammaBuyTaoPerBlock}
           />
           <aside className="control-panel buyback-panel">
             <div className="control-title"><span>EMISSION ROUTING</span><b>01</b></div>
@@ -4552,16 +5333,20 @@ export default function Home() {
                 ? hasTaoShareOverride
                   ? `Hypothetical TAO jump active: ${sharePercent.toFixed(3)}% vs ${derivedSharePercent.toFixed(3)}% EMA-derived${impliedOverrideEma ? ` (implies ~${impliedOverrideEma.emaPrice.toFixed(4)} τ EMA${impliedOverrideEma.cappedByProtocol ? ", above 1.0 τ EMA cap" : ""})` : ""}. Miner burn cuts miner liquidation only (pre-v505 it cut TAO share).`
                   : `Hypothetical TAO emission unlocked — slide to test a TAO emission jump above or below the current ${derivedSharePercent.toFixed(3)}% EMA-derived share.`
-                : `Decoupled (v505): miner burn cuts miner liquidation only — unlike pre-v505, burning on UID 0 no longer cuts TAO share. TAO emission stays locked to ${derivedSharePercent.toFixed(3)}% (EMA + θ + v509 Flow #${gatePassInfo.flowRank ?? "—"}); check above to model a hypothetical TAO jump.`}</p>
+                : `Decoupled (v505): miner burn cuts miner liquidation only — unlike pre-v505, burning on UID 0 no longer cuts TAO share. TAO emission stays locked to ${derivedSharePercent.toFixed(3)}% (${flowGatePreview ? `EMA + θ + v509 Flow #${gatePassInfo.flowRank ?? "—"} preview` : "live EMA + θ price gate · Flow Gate off"}); check above to model a hypothetical TAO jump.`}</p>
             <div className="alpha-result chain-buy-result">
               <span>NET CHAIN-BUY PRESSURE / DAY</span>
               <div className={`chain-buy-result-values ${netBuyTaoPerDay >= 0 ? "positive" : "negative"}`}>
                 <b>{compactSignedTao(netBuyTaoPerDay)}</b>
                 <strong>{compactUsd(netBuyUsdPerDay)}</strong>
               </div>
-              <small>{gammaShare > 0
-                ? `Gross chain buys − miner sell − Gamma auto-sell (${compactTao(gammaSellTaoPerDay)}/d) · ${compactSignedFixedTao(netBuyTaoPerBlock)} / block`
-                : `Gross chain buys − 100% miner liquidation · ${compactSignedFixedTao(netBuyTaoPerBlock)} / block`}</small>
+              <small>{incomingGammaBuyTaoPerDay > 0 && gammaShare > 0
+                ? `Gross chain buys + Gamma buys (+${compactTao(incomingGammaBuyTaoPerDay)}/d) − miner sell − Gamma sell (${compactTao(gammaSellTaoPerDay)}/d) · ${compactSignedFixedTao(netBuyTaoPerBlock)} / block`
+                : incomingGammaBuyTaoPerDay > 0
+                  ? `Gross chain buys + incoming Gamma buys (+${compactTao(incomingGammaBuyTaoPerDay)}/d) − 100% miner sell · ${compactSignedFixedTao(netBuyTaoPerBlock)} / block`
+                  : gammaShare > 0
+                    ? `Gross chain buys − miner sell − Gamma auto-sell (${compactTao(gammaSellTaoPerDay)}/d) · ${compactSignedFixedTao(netBuyTaoPerBlock)} / block`
+                    : `Gross chain buys − 100% miner liquidation · ${compactSignedFixedTao(netBuyTaoPerBlock)} / block`}</small>
             </div>
             <div
               className="routing-meter"
@@ -4579,8 +5364,28 @@ export default function Home() {
               <div><span>MINER LIQUIDATION / DAY</span><b>{compactLiquidationTao(minerLiquidationTaoPerDay)}</b></div>
               <div><span>GROSS CHAIN BUY VALUE / DAY</span><b>{compactUnsignedUsd(chainBuyUsdPerDay)}</b></div>
               <div><span>MINER LIQUIDATION VALUE / DAY</span><b>{compactLiquidationUsd(minerUsd)}</b></div>
+              <div>
+                <span>INCOMING GAMMA BUYS / DAY</span>
+                <b className={incomingGammaBuyTaoPerDay > 0 ? "is-gamma-buy" : ""}>
+                  {incomingGammaBuyTaoPerDay > 0 ? `+${compactTao(incomingGammaBuyTaoPerDay)}` : compactTao(0)}
+                </b>
+              </div>
+              {incomingGammaBuyTaoPerDay > 0 && (
+                <div>
+                  <span>INCOMING GAMMA VALUE / DAY</span>
+                  <b className="is-gamma-buy">+{compactUnsignedUsd(incomingGammaBuyUsdPerDay)}</b>
+                </div>
+              )}
               <div><span>GAMMA EMISSION SELL / DAY</span><b>{compactLiquidationTao(gammaSellTaoPerDay)}</b></div>
               {gammaShare > 0 && <div><span>GAMMA SELL VALUE / DAY</span><b>{compactLiquidationUsd(gammaSellUsdPerDay)}</b></div>}
+              {(incomingGammaBuyTaoPerDay > 0 || gammaSellTaoPerDay > 0) && (
+                <div>
+                  <span>NET GAMMA FLOW / DAY</span>
+                  <b className={netGammaFlowTaoPerDay > 0 ? "is-gamma-buy" : ""}>
+                    {compactSignedTao(netGammaFlowTaoPerDay)}
+                  </b>
+                </div>
+              )}
               <div><span>MINER EMISSION SHARE</span><b>{(minerShare * 100).toFixed(1)}%</b></div>
               <div><span>GAMMA EMISSION SHARE</span><b>{(gammaShare * 100).toFixed(1)}%</b></div>
               <div><span>TOTAL TAO ALLOCATION / DAY</span><b>{compactTao(totalTaoPerDay)}</b></div>
@@ -4589,8 +5394,84 @@ export default function Home() {
               <div><span>TAO / BLOCK</span><b>{taoPerBlock.toFixed(5)} τ</b></div>
               <div><span>{priceEnabled && validTargetPrice && emaMode !== "fixed" ? "SCENARIO EMA PRICE" : "EMA PRICE"}</span><b>{selectedSubnet.emaPrice.toFixed(6)}</b></div>
             </div>
+            <div className="gamma-inflow-box">
+              <div className="gamma-inflow-head">
+                <span>PEER GAMMA BUYS → SN{selectedSubnet.netuid}</span>
+                {gammaSnapshot ? (
+                  <button type="button" className="gamma-inflow-link" onClick={() => openWorkspaceTab("gamma")}>
+                    Gamma Pool (04) →
+                  </button>
+                ) : snapshot ? (
+                  <button
+                    type="button"
+                    className="gamma-inflow-link"
+                    onClick={() => scheduleGammaSubnetsFetch()}
+                    disabled={gammaStatus === "loading"}
+                  >
+                    {gammaStatus === "loading"
+                      ? "Loading…"
+                      : gammaStatus === "cooldown" && gammaReadyAtMs !== null
+                        ? `Auto in ${gammaCooldownSeconds}s`
+                        : "Load Gamma routes"}
+                  </button>
+                ) : (
+                  <button type="button" className="gamma-inflow-link" onClick={openApiKeyDock}>
+                    Connect key ↗
+                  </button>
+                )}
+              </div>
+              {gammaSnapshot ? (
+                incomingGammaBuys.sources.length > 0 ? (
+                  <>
+                    <p className="gamma-inflow-copy">
+                      {incomingGammaBuys.sources.length} peer subnet{incomingGammaBuys.sources.length === 1 ? "" : "s"} route protocol Gamma emissions into SN{selectedSubnet.netuid} — auto-buying &amp; burning SN{selectedSubnet.netuid} α for <strong>+{compactTao(incomingGammaBuyTaoPerDay)}/d</strong> (+{compactUnsignedUsd(incomingGammaBuyUsdPerDay)}/d) and crediting SN{selectedSubnet.netuid}&apos;s V509 Flow 100% immediately.
+                    </p>
+                    <div className="gamma-source-chips">
+                      {incomingGammaBuys.sources.slice(0, 8).map((src) => (
+                        <button
+                          key={src.sourceNetuid}
+                          type="button"
+                          className="gamma-source-chip"
+                          onClick={() => selectSubnet(src.sourceNetuid)}
+                          title={`${src.sourceName}: ${(src.share * 100).toFixed(2)}% Gamma share → +${compactTao(src.taoPerDay)}/day`}
+                        >
+                          SN{src.sourceNetuid} · {(src.share * 100).toFixed(1)}% (+{compactTao(src.taoPerDay)}/d)
+                        </button>
+                      ))}
+                      {incomingGammaBuys.sources.length > 8 && (
+                        <button
+                          type="button"
+                          className="gamma-source-chip is-more"
+                          onClick={() => openWorkspaceTab("gamma")}
+                        >
+                          +{incomingGammaBuys.sources.length - 8} more →
+                        </button>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <p className="gamma-inflow-copy">
+                    No active peer subnets currently allocate protocol Gamma emissions to SN{selectedSubnet.netuid}.
+                  </p>
+                )
+              ) : snapshot ? (
+                <p className="gamma-inflow-copy">
+                  {gammaStatus === "loading"
+                    ? "Loading network-wide peer Gamma emission routes (1 TaoStats call)…"
+                    : gammaStatus === "cooldown" && gammaReadyAtMs !== null
+                      ? `Queued peer Gamma emission routes automatically in ${gammaCooldownSeconds}s (respecting 5 req/min free tier).`
+                      : gammaStatus === "error"
+                        ? (gammaError || "Could not load peer Gamma emission routes.")
+                        : "Load peer Gamma emission routes (1 call) to add protocol Gamma buys into Net Pressure."}
+                </p>
+              ) : (
+                <p className="gamma-inflow-copy">
+                  Connect a live TaoStats key to include peer subnets&apos; protocol Gamma emission buys (e.g. subnets routing Gamma into SN51 lium.io or SN53 engy).
+                </p>
+              )}
+            </div>
             <button className="reset-scenario" type="button" onClick={resetScenario}>Reset burn &amp; TAO share ↗</button>
-            <p className="cap-note">The LP portion is paired with newly minted α_in. Net pressure subtracts 100% liquidation of post-burn miner alpha ({(minerShare * 100).toFixed(1)}% miner slot){gammaShare > 0 ? ` plus chain-executed outgoing Gamma emission sells (${(gammaShare * 100).toFixed(1)}% Gamma slot, ${compactLiquidationUsd(gammaSellUsdPerDay)}/day swapped to buy & burn target-subnet alpha at epoch)` : " and any chain-executed outgoing Gamma emission sell"} at spot, while ignoring owner and validator emission allocations.</p>
+            <p className="cap-note">The LP portion is paired with newly minted α_in. Net pressure adds Gross Chain Buys{incomingGammaBuyTaoPerDay > 0 ? ` plus protocol-executed incoming Gamma buys (+${compactTao(incomingGammaBuyTaoPerDay)}/day from ${incomingGammaBuys.sources.length} peer subnet${incomingGammaBuys.sources.length === 1 ? "" : "s"})` : " plus any live incoming peer Gamma emission buys"} and subtracts 100% liquidation of post-burn miner alpha ({(minerShare * 100).toFixed(1)}% miner slot){gammaShare > 0 ? ` plus chain-executed outgoing Gamma emission sells (${(gammaShare * 100).toFixed(1)}% Gamma slot, ${compactLiquidationUsd(gammaSellUsdPerDay)}/day swapped to buy & burn target-subnet alpha at epoch)` : " and any chain-executed outgoing Gamma emission sell"} at spot, while ignoring owner and validator emission allocations.</p>
             <details className="lp-helper">
               <summary>Why LP TAO is fixed &amp; how owners reduce it</summary>
               <p>
@@ -4604,7 +5485,7 @@ export default function Home() {
                 <li><strong>Prefer <code>burn</code> over <code>recycle</code>:</strong> burned α stays in <code>alpha_issuance</code> so <code>root_prop</code> (and LP TAO) decays as fast as possible; recycled α slows that decay.</li>
                 <li><strong>Miner burn (UID 0) no longer cuts TAO share (v505):</strong> unlike pre-v505, burning miner incentive cuts miner sell pressure while keeping full EMA-driven TAO inflow — LP absorbs the first {compactTao(lpMaturity.maxLpTaoPerDay)}/day and 100% above that becomes Gross Chain Buys.</li>
                 <li><strong>Lower the <code>miner</code> slot all the way to 0% (v505):</strong> the pre-v505 33% miner floor is lifted, letting non-mining teams eliminate miner sell pressure directly in the emission weight vector without losing TAO share.</li>
-                <li><strong>Watch outgoing <code>gamma</code> emission:</strong> every % routed to Gamma stays in <code>alpha_issuance</code>, but is auto-sold by the chain on your AMM at epoch — offsetting Gross Chain Buys 1-for-1 alongside miner selling.</li>
+                <li><strong>Watch outgoing &amp; incoming <code>gamma</code> emissions:</strong> outgoing Gamma stays in <code>alpha_issuance</code>, but is auto-sold by the chain on your AMM at epoch; incoming Gamma from peer subnets auto-buys &amp; burns your α on your AMM and credits your V509 Flow 100% immediately.</li>
               </ul>
             </details>
           </aside>
@@ -4670,12 +5551,12 @@ export default function Home() {
           <article>
             <span>02 · GATES (V505–V509)</span>
             <code>wᵢ = p_mat · g_price · g_flow</code>
-            <p>Matured EMA price (<code>1 − λ · pending/pool</code>) passes through the {effectiveGateRank === 0 ? "disabled price gate" : `fixed rank-${effectiveGateRank} Hill price gate`} and Release 509&apos;s credited-flow rank sigmoid <code>1 / (1 + exp((rank − {flowMidpoint}) / T))</code> (active, T={flowGateTemperature}, λ={maturityLambda.toFixed(2)}). Pre-v505 scaled demand by (1 − MinerBurned).</p>
+            <p>Live Finney currently runs the {effectiveGateRank === 0 ? "disabled price gate" : `fixed rank-${effectiveGateRank} Hill price gate`} with V509&apos;s flow gate off (<code>FlowGateEnabled = false, λ = 0</code>) while accumulators mature. Switching to <strong>Preview V509 Flow Gate</strong> applies matured EMA price (<code>1 − λ · pending/pool</code>) and the credited-flow rank sigmoid <code>1 / (1 + exp((rank − {flowMidpoint}) / T))</code> ({flowGatePreview ? `preview active, T=${flowGateTemperature}, λ=${maturityLambda.toFixed(2)}` : `off — live Price Gate active`}). Pre-v505 scaled demand by (1 − MinerBurned).</p>
           </article>
           <article>
             <span>03 · NET PRESSURE</span>
-            <code>tao_net = tao_buy − (miner α + gamma α) × price</code>
-            <p>Section one shows the market-impact view by subtracting 100% liquidation of each subnet&apos;s post-burn miner slot plus any chain-executed outgoing Gamma emission sell (swapped for TAO on the subnet&apos;s AMM at epoch to buy &amp; burn target-subnet alpha) from chain buys, while excluding owner and validator emission allocations.</p>
+            <code>tao_net = (tao_buy + γ_in) − (miner α + γ_out) × price</code>
+            <p>Section one shows the protocol-enforced market-impact view: Gross Chain Buys plus live incoming peer Gamma emission buys (auto-bought &amp; burned on this AMM at epoch) minus 100% liquidation of post-burn miner α and any outgoing Gamma emission sell, while excluding owner and validator emission allocations.</p>
           </article>
           <article>
             <span>04 · ALPHA CAP</span>
@@ -4711,7 +5592,7 @@ export default function Home() {
         <div>
           <span>MODEL SOURCE</span>
           <b>Bittensor v505–v509 runtime formula · θ {(gateBar * 100).toFixed(3)}%</b>
-          <small>0.5 τ / block · 12-second blocks · {effectiveGateRank === 0 ? "price gate off" : `rank-${effectiveGateRank} price midpoint`} · v509 flow gate active (T={flowGateTemperature}, λ={maturityLambda.toFixed(2)})</small>
+          <small>0.5 τ / block · 12-second blocks · {effectiveGateRank === 0 ? "price gate off" : `rank-${effectiveGateRank} price midpoint`} · {flowGatePreview ? `v509 flow gate preview (T=${flowGateTemperature}, λ=${maturityLambda.toFixed(2)})` : "live price gate only (v509 FlowGateEnabled = false, λ = 0)"}</small>
         </div>
       </section>
 
