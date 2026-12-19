@@ -77,6 +77,8 @@ test("server-renders the Tensor Lens emissions dashboard", async () => {
     "Model hypothetical root proportion should render outside the Surfaces tabpanel so it is shared with Root Prop Maturity",
   );
   assert.match(html, /Model emission weight split/i);
+  assert.match(html, /Vali\/Root .* \(fixed\)/);
+  assert.match(html, /lowering the Validator slot only cuts Alpha Validators, never Root/i);
   assert.match(html, /purely for visualisation/i);
   assert.match(html, /controlled by the chain/i);
   assert.match(html, /subnet owner/i);
@@ -143,6 +145,8 @@ test("ships finished metadata, data, and social preview", async () => {
   assert.match(page, /\/api\/taostats\/gamma/);
   assert.match(page, /calculateIncomingGammaBuys/);
   assert.match(page, /Subnet Gamma pool status/);
+  assert.match(page, /split-val-breakdown/);
+  assert.match(page, /unchanged by validator slider \(0 τ Δ\)/);
   assert.match(layout, /openGraph/);
   assert.match(layout, /twitter/);
   assert.doesNotMatch(packageJson, /react-loading-skeleton/);

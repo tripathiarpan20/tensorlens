@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BLOCK_EMISSION_TAO,
   BLOCKS_PER_DAY,
@@ -1152,6 +1152,7 @@ function SplitSlotControl({
   minPercent,
   maxPercent,
   ruleText,
+  detail,
   locked,
   onToggleLock,
   onChange,
@@ -1161,6 +1162,7 @@ function SplitSlotControl({
   minPercent: number;
   maxPercent: number;
   ruleText: string;
+  detail?: ReactNode;
   locked: boolean;
   onToggleLock: () => void;
   onChange: (percent: number) => void;
@@ -1231,6 +1233,7 @@ function SplitSlotControl({
           onChange(Number(event.target.value));
         }}
       />
+      {detail}
       <small>{ruleText}</small>
     </div>
   );
@@ -1473,6 +1476,13 @@ export default function Home() {
     () => validateEmissionWeights(activeWeights, selectedSubnet.rootProportion, leasedSubnet),
     [activeWeights, leasedSubnet, selectedSubnet.rootProportion],
   );
+  const validatorCap = Math.max(0.5, splitBounds.validator.max);
+  const validatorRootMeterPct = Math.min(100, (splitValidation.rootShare / validatorCap) * 100);
+  const validatorAlphaMeterPct = Math.min(
+    Math.max(0, 100 - validatorRootMeterPct),
+    (splitValidation.alphaValidatorShare / validatorCap) * 100,
+  );
+  const alphaValiSqueezed = splitValidation.alphaValidatorShare < 0.05;
   const resetPriceScenario = useCallback(() => {
     setPriceEnabled(false);
     setTargetPriceInput("");
@@ -5084,17 +5094,25 @@ export default function Home() {
             <em className="ownership-tag is-owner">Subnet owner controlled</em>
           </label>
           <span className="split-summary">
-            Owner {(activeWeights.owner * 100).toFixed(1)}% · Vali {(activeWeights.validator * 100).toFixed(1)}% (Root {(splitValidation.rootShare * 100).toFixed(2)}% + Alpha {(splitValidation.alphaValidatorShare * 100).toFixed(2)}%) · Miner {(activeWeights.miner * 100).toFixed(1)}%
+            Owner {(activeWeights.owner * 100).toFixed(1)}% · Vali {(activeWeights.validator * 100).toFixed(1)}% (
+            <strong className="split-summary-root">Root {(splitValidation.rootShare * 100).toFixed(2)}% fixed</strong>
+            {" + "}
+            <strong className={`split-summary-alpha ${alphaValiSqueezed ? "is-squeezed" : ""}`}>Alpha {(splitValidation.alphaValidatorShare * 100).toFixed(2)}%</strong>
+            ) · Miner {(activeWeights.miner * 100).toFixed(1)}%
             {(activeWeights.burn + activeWeights.recycle) > 0.0005 && ` · Burn/Recycle ${((activeWeights.burn + activeWeights.recycle) * 100).toFixed(1)}%`}
             {activeWeights.gamma > 0.0005 && ` · Gamma ${(activeWeights.gamma * 100).toFixed(1)}%`}
           </span>
         </div>
-        <p>Directly settable by the subnet owner on-chain (adjustable every 360 blocks since v494) away from the historical 18 / 41 / 41 alpha split. Release 505 lifted the pre-v505 33% miner floor and 33% combined burn+recycle cap, so non-mining teams can route miner emission down to 0% while owner (≤ 33%) and validator (≤ 50%, &gt; root baseline) bounds stay enforced. Outgoing Gamma emission is auto-sold by the chain on this subnet&apos;s AMM at epoch to buy &amp; burn target-subnet alpha. Lock any slot(s) to hold them fixed while dialing paired values.</p>
+        <p>
+          Directly settable by the subnet owner on-chain (adjustable every 360 blocks since v494) away from the historical 18 / 41 / 41 alpha split. Release 505 lifted the pre-v505 33% miner floor and 33% combined burn+recycle cap, so non-mining teams can route miner emission down to 0% while owner (≤ 33%) and validator (≤ 50%, &gt; root baseline) bounds stay enforced.{" "}
+          <strong>Root&apos;s validator carve-out ({(splitValidation.rootShare * 100).toFixed(2)}% = 0.41 × root_prop) is fixed off the top — lowering the Validator slot only cuts Alpha Validators, never Root.</strong>{" "}
+          Outgoing Gamma emission is auto-sold by the chain on this subnet&apos;s AMM at epoch to buy &amp; burn target-subnet alpha. Lock any slot(s) to hold them fixed while dialing paired values.
+        </p>
 
         <div
           className="split-bar"
           role="img"
-          aria-label={`Emission split: Owner ${(activeWeights.owner * 100).toFixed(1)}%, Root validator ${(splitValidation.rootShare * 100).toFixed(2)}%, Alpha validator ${(splitValidation.alphaValidatorShare * 100).toFixed(2)}%, Miner ${(activeWeights.miner * 100).toFixed(1)}%, Burn and recycle ${((activeWeights.burn + activeWeights.recycle) * 100).toFixed(1)}%${activeWeights.gamma > 0 ? `, Gamma ${(activeWeights.gamma * 100).toFixed(1)}%` : ""}`}
+          aria-label={`Emission split: Owner ${(activeWeights.owner * 100).toFixed(1)}%, Root validator ${(splitValidation.rootShare * 100).toFixed(2)}% (fixed off the top), Alpha validator ${(splitValidation.alphaValidatorShare * 100).toFixed(2)}%, Miner ${(activeWeights.miner * 100).toFixed(1)}%, Burn and recycle ${((activeWeights.burn + activeWeights.recycle) * 100).toFixed(1)}%${activeWeights.gamma > 0 ? `, Gamma ${(activeWeights.gamma * 100).toFixed(1)}%` : ""}`}
         >
           <span className="split-seg split-owner" style={{ width: `${activeWeights.owner * 100}%` }} />
           <span className="split-seg split-root" style={{ width: `${splitValidation.rootShare * 100}%` }} />
@@ -5106,8 +5124,8 @@ export default function Home() {
 
         <div className="split-legend" aria-hidden="true">
           <span><i className="split-owner" />Owner {(activeWeights.owner * 100).toFixed(1)}%</span>
-          <span><i className="split-root" />Vali/Root {(splitValidation.rootShare * 100).toFixed(2)}%</span>
-          <span><i className="split-alpha-val" />Vali/Alpha {(splitValidation.alphaValidatorShare * 100).toFixed(2)}%</span>
+          <span className="split-legend-root"><i className="split-root" />Vali/Root {(splitValidation.rootShare * 100).toFixed(2)}% (fixed)</span>
+          <span><i className="split-alpha-val" />Vali/Alpha {(splitValidation.alphaValidatorShare * 100).toFixed(2)}% (slider)</span>
           <span><i className="split-miner" />Miner {(activeWeights.miner * 100).toFixed(1)}%</span>
           <span><i className="split-burn" />Burn+Recycle {((activeWeights.burn + activeWeights.recycle) * 100).toFixed(1)}%</span>
           {activeWeights.gamma > 0 && <span><i className="split-gamma" />Gamma {(activeWeights.gamma * 100).toFixed(1)}%</span>}
@@ -5152,7 +5170,30 @@ export default function Home() {
               valuePercent={activeWeights.validator * 100}
               minPercent={Number((splitBounds.validator.min * 100).toFixed(1))}
               maxPercent={Number((splitBounds.validator.max * 100).toFixed(1))}
-              ruleText={`Chain rule: > ${(splitBounds.rootBaselineShare * 100).toFixed(2)}% root baseline (0.41 × root_prop), ≤ 50.0% cap`}
+              ruleText={`Root's ${(splitBounds.rootBaselineShare * 100).toFixed(2)}% (0.41 × root_prop) is fixed off the top (≤ 50.0% cap). Lowering this slider only cuts Alpha Validators — never Root.`}
+              detail={(
+                <div className="split-val-breakdown" aria-label={`Validator slot split: ${(splitValidation.rootShare * 100).toFixed(2)}% fixed to Root, ${(splitValidation.alphaValidatorShare * 100).toFixed(2)}% to Alpha validators`}>
+                  <div className="split-val-meter" aria-hidden="true">
+                    <span className="split-val-meter-root split-root" style={{ width: `${validatorRootMeterPct}%` }} />
+                    <span className="split-val-meter-alpha split-alpha-val" style={{ width: `${validatorAlphaMeterPct}%` }} />
+                  </div>
+                  <div className="split-val-pills">
+                    <span className="split-val-pill is-root">
+                      <i className="split-root" />
+                      Root fixed: {(splitValidation.rootShare * 100).toFixed(2)}%
+                    </span>
+                    <span className={`split-val-pill is-alpha ${alphaValiSqueezed ? "is-squeezed" : ""}`}>
+                      <i className="split-alpha-val" />
+                      Alpha Vali: {(splitValidation.alphaValidatorShare * 100).toFixed(2)}%
+                    </span>
+                  </div>
+                  {alphaValiSqueezed && (
+                    <div className="split-val-warn" role="note">
+                      Low Alpha Vali slice ({(splitValidation.alphaValidatorShare * 100).toFixed(2)}%) — Root&apos;s {(splitValidation.rootShare * 100).toFixed(2)}% stays fixed off the top; lowering Validator only cuts Alpha staking APY, never Root.
+                    </div>
+                  )}
+                </div>
+              )}
               locked={lockedSlots.includes("validator")}
               onToggleLock={() => toggleSlotLock("validator")}
               onChange={(percent) => updateSplitSlot("validator", percent)}
@@ -5206,7 +5247,7 @@ export default function Home() {
           </div>
 
           <p className="split-burn-note">
-            Tip: click <strong>Lock</strong> on one or more slots (or type exact percentages) to trade off specific pairs without other slots drifting. Under Release 505, neither UID 0 miner burn nor the eTAO burn, recycle, or Gamma slots cut current-block price-neutral LP (<code>tao_in</code> / <code>α_in</code>) or TAO emission share (pre-v505, <code>1 − MinerBurned</code> scaled TAO shares). Over time, <code>recycle</code> slows <code>alpha_issuance</code> growth, while <code>burn</code> and <code>gamma</code> stay counted in <code>alpha_issuance</code> — and outgoing <code>gamma</code> is automatically sold on this subnet&apos;s AMM at epoch to buy &amp; burn target-subnet alpha.
+            Tip: click <strong>Lock</strong> on one or more slots (or type exact percentages) to trade off specific pairs without other slots drifting. Under Release 505, neither UID 0 miner burn nor the eTAO burn, recycle, or Gamma slots cut current-block price-neutral LP (<code>tao_in</code> / <code>α_in</code>) or TAO emission share (pre-v505, <code>1 − MinerBurned</code> scaled TAO shares). To shrink Root&apos;s fixed <code>0.41 × root_prop</code> carve-out over time, <code>root_prop</code> must decay via <code>alpha_issuance</code> growth — keep <code>recycle</code> at 0% and prefer <code>burn</code> to reduce sell pressure without starving Alpha stakers. Outgoing <code>gamma</code> stays counted in <code>alpha_issuance</code> and is auto-sold on this subnet&apos;s AMM at epoch to buy &amp; burn target-subnet alpha.
           </p>
 
           <div className={`split-status ${splitValidation.valid ? "is-valid" : "is-invalid"}`} role="status">
@@ -5246,13 +5287,13 @@ export default function Home() {
             </article>
             <article>
               <span>ALPHA VALIDATORS / DAY</span>
-              <b>{compactTao(activeSplitBreakdown.alphaValidatorTaoPerDay)}</b>
-              <small>{(splitValidation.alphaValidatorShare * 100).toFixed(2)}% · Δ {compactSignedTao(alphaValDeltaTaoPerDay)}</small>
+              <b className={alphaValiSqueezed ? "is-neg" : ""}>{compactTao(activeSplitBreakdown.alphaValidatorTaoPerDay)}</b>
+              <small>{(splitValidation.alphaValidatorShare * 100).toFixed(2)}% (Vali − Root) · absorbs 100% of validator cuts · Δ {compactSignedTao(alphaValDeltaTaoPerDay)}</small>
             </article>
-            <article>
-              <span>ROOT STAKERS / DAY</span>
+            <article className="is-fixed-root">
+              <span>ROOT STAKERS / DAY <em className="split-fixed-pill">FIXED</em></span>
               <b>{compactTao(activeSplitBreakdown.rootStakerTaoPerDay)}</b>
-              <small>{(splitValidation.rootShare * 100).toFixed(2)}% · fixed off the top (0 τ Δ)</small>
+              <small>{(splitValidation.rootShare * 100).toFixed(2)}% (0.41 × root_prop) · unchanged by validator slider (0 τ Δ)</small>
             </article>
             <article>
               <span>BURN + RECYCLE / DAY</span>
