@@ -411,7 +411,13 @@ a { color: inherit; }
 .v509-flow-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; }
 .v509-toggle { font-size: .88rem; }
 .v509-toggle code { font: 700 .76rem monospace; color: var(--blue); }
-.v509-preset-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.v509-preset-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.v509-mode-switch { display: inline-flex; border: 1px solid var(--ink); background: rgba(255,255,255,.55); }
+.v509-mode-btn { border: 0; border-right: 1px solid var(--ink); background: transparent; color: #545149; padding: 6px 11px; font: 700 .6rem/1.1 monospace; letter-spacing: .06em; text-transform: uppercase; cursor: pointer; }
+.v509-mode-btn:last-child { border-right: 0; }
+.v509-mode-btn:hover, .v509-mode-btn:focus-visible { background: rgba(18,18,18,.08); color: var(--ink); outline: none; }
+.v509-mode-btn.is-active { background: var(--ink); color: var(--acid); }
+.v509-mode-btn.is-active.is-preview { background: var(--blue); color: #fff; }
 .v509-flow-summary { margin: 0 !important; font: .68rem/1.5 monospace !important; color: #4d4a43 !important; }
 .v509-flow-summary code { color: var(--blue); font-weight: 700; }
 .v509-flow-controls { display: grid; gap: 14px; padding-top: 12px; border-top: 1px solid rgba(18,18,18,.15); }

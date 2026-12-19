@@ -56,11 +56,12 @@ test("server-renders the Tensor Lens emissions dashboard", async () => {
   assert.match(html, /Rank 48.*midpoint/i);
   assert.match(html, /Release 505/i);
   assert.match(html, /RELEASE 505–509/i);
-  assert.match(html, /V509 Flow Gate · Active/i);
+  assert.match(html, /Live Finney · Price Gate only/i);
+  assert.match(html, /Live \(Price Gate\)/);
+  assert.match(html, /Preview V509 Flow Gate/);
   assert.doesNotMatch(html, /Model V509 Flow Gate/i);
-  assert.match(html, /FlowGateEnabled/);
-  assert.match(html, /FlowPriceMaturityLambda/);
-  assert.match(html, /PRICE-ONLY → V509 SHARE/);
+  assert.match(html, /FlowGateEnabled = false/);
+  assert.match(html, /live Price-Only share/i);
   assert.match(html, /pre-v505/i);
   assert.match(html, /v505 EMA-fixed TAO path/i);
   assert.match(html, /pre-v505 burn-cut path/i);

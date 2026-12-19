@@ -1270,12 +1270,14 @@ export default function Home() {
   ).length);
   const defaultGateRank = snapshot?.gateRank ?? FALLBACK_GATE_RANK;
   const effectiveGateRank = gateRank === 0 ? 0 : Math.min(gateRank, availableGateRanks);
+  const [flowGatePreview, setFlowGatePreview] = useState(false);
   const [flowGateTemperature, setFlowGateTemperature] = useState(FLOW_GATE_DEFAULT_TEMPERATURE);
   const [maturityLambdaPct, setMaturityLambdaPct] = useState(FLOW_MATURITY_DEFAULT_LAMBDA * 100);
   const [flowRankMode, setFlowRankMode] = useState<FlowRankMode>("v600-sqrt-pool");
   const [flowRankOverride, setFlowRankOverride] = useState<number | null>(null);
   const [pendingPctOverride, setPendingPctOverride] = useState<number | null>(null);
   const maturityLambda = maturityLambdaPct / 100;
+  const activeMaturityLambda = flowGatePreview ? maturityLambda : 0;
   const flowMidpoint = effectiveGateRank === 0 ? defaultGateRank : effectiveGateRank;
   const hasCustomFlowParams = flowGateTemperature !== FLOW_GATE_DEFAULT_TEMPERATURE
     || maturityLambdaPct !== FLOW_MATURITY_DEFAULT_LAMBDA * 100
@@ -1284,6 +1286,11 @@ export default function Home() {
     || pendingPctOverride !== null;
   // Derive from the loaded network, never the moving burn, price, or per-subnet flow scenario.
   const gateBar = useMemo(() => effectiveGateRank === 0 ? 0
+    : effectiveGateRank === defaultGateRank && activeMaturityLambda === 0
+      ? snapshot?.gateBar ?? FALLBACK_GATE_BAR
+      : deriveRankGateBar(modelSubnets, effectiveGateRank, activeMaturityLambda),
+  [activeMaturityLambda, defaultGateRank, effectiveGateRank, modelSubnets, snapshot]);
+  const previewFlowGateBar = useMemo(() => effectiveGateRank === 0 ? 0
     : effectiveGateRank === defaultGateRank && maturityLambda === 0
       ? snapshot?.gateBar ?? FALLBACK_GATE_BAR
       : deriveRankGateBar(modelSubnets, effectiveGateRank, maturityLambda),
@@ -1291,17 +1298,27 @@ export default function Home() {
   const gateExponent = snapshot?.gateExponent ?? FALLBACK_GATE_EXPONENT;
   const networkFlowGateOptions = useMemo<FlowGateOptions>(() => ({
     priceGateEnabled: effectiveGateRank !== 0,
+    flowGateEnabled: flowGatePreview,
+    flowGateMidpoint: flowMidpoint,
+    flowGateTemperature,
+    maturityLambda: activeMaturityLambda,
+    flowRankMode,
+  }), [activeMaturityLambda, effectiveGateRank, flowGatePreview, flowGateTemperature, flowMidpoint, flowRankMode]);
+  const flowGateOptions = useMemo<FlowGateOptions>(() => ({
+    ...networkFlowGateOptions,
+    selectedFlowRankOverride: flowGatePreview ? flowRankOverride : null,
+    selectedPendingFractionOverride: flowGatePreview && pendingPctOverride !== null ? pendingPctOverride / 100 : null,
+  }), [flowGatePreview, flowRankOverride, networkFlowGateOptions, pendingPctOverride]);
+  const previewFlowGateOptions = useMemo<FlowGateOptions>(() => ({
+    priceGateEnabled: effectiveGateRank !== 0,
     flowGateEnabled: true,
     flowGateMidpoint: flowMidpoint,
     flowGateTemperature,
     maturityLambda,
     flowRankMode,
-  }), [effectiveGateRank, flowGateTemperature, flowMidpoint, flowRankMode, maturityLambda]);
-  const flowGateOptions = useMemo<FlowGateOptions>(() => ({
-    ...networkFlowGateOptions,
     selectedFlowRankOverride: flowRankOverride,
     selectedPendingFractionOverride: pendingPctOverride !== null ? pendingPctOverride / 100 : null,
-  }), [flowRankOverride, networkFlowGateOptions, pendingPctOverride]);
+  }), [effectiveGateRank, flowGateTemperature, flowMidpoint, flowRankMode, flowRankOverride, maturityLambda, pendingPctOverride]);
   const emissionRanks = useMemo(
     () => deriveEmissionRanks(modelSubnets, gateBar, gateExponent, networkFlowGateOptions),
     [gateBar, gateExponent, modelSubnets, networkFlowGateOptions],
@@ -1598,6 +1615,14 @@ export default function Home() {
     priceOnlyGateBar,
     gateExponent,
     selectedSubnet.netuid,
+  );
+  const previewFlowTaoShare = calculateTaoShare(
+    scenarioSubnets,
+    previewFlowGateBar,
+    gateExponent,
+    selectedSubnet.netuid,
+    0,
+    previewFlowGateOptions,
   );
   const taoShare = emissionsCurrentlyOff
     ? 0
@@ -2437,7 +2462,7 @@ export default function Home() {
       <header className="hero">
         <div className="eyebrow">BITTENSOR EMISSIONS LAB / 01 · RELEASE 505–509</div>
         <h1>See where emission<br /><em>value diverges.</em></h1>
-        <p>Model how EMA-driven TAO shares, Release 509&apos;s credited-flow gate &amp; matured-price discount, miner burn (UID 0), eTAO splits and chain-executed Gamma flows reshape a subnet&apos;s TAO allocation, miner value, capped liquidity injection and chain-buy surplus — using one coherent TaoStats snapshot when connected. Reflects Bittensor Release 505–509 (miner burn no longer cuts TAO share, the 33% miner floor / burn+recycle cap are lifted, and v509 applies a composable 3-stage pipeline combining matured EMA price, the price gate, and the credited-flow rank gate). Calculations focus on miner emission liquidation, chain-executed Gamma emission sells, and chain-executed Gamma buys from other subnets, excluding other factors such as owner emission allocation and validator emission allocation.</p>
+        <p>Model how EMA-driven TAO shares, miner burn (UID 0), eTAO splits, chain-executed Gamma flows, and an optional preview of Release 509&apos;s credited-flow gate reshape a subnet&apos;s TAO allocation, miner value, capped liquidity injection and chain-buy surplus — using one coherent TaoStats snapshot when connected. Defaults to live Finney emissions (Release 505–509 Price Gate with <code>FlowGateEnabled = false, λ = 0</code> while V509 accumulators mature, matching TaoStats) with a toggle to preview post-activation TaoFlow V2. Calculations focus on miner emission liquidation, chain-executed Gamma emission sells, and chain-executed Gamma buys from other subnets, excluding other factors such as owner emission allocation and validator emission allocation.</p>
       </header>
 
       <section className="selector-band is-primary-selector" aria-label="Choose a subnet">
@@ -2448,7 +2473,7 @@ export default function Home() {
             {disabledSubnets.length > 0
               ? `, ${disabledSubnets.length} emissions off / for sale`
               : " · connect a TaoStats key to also load live emission-disabled & startup subnets for sale"}
-            ); under v505–v509, TAO shares combine matured EMA price, the θ price gate, and the credited-flow rank gate (pre-v505 also scaled by 1 − MinerBurned).
+            ); live Finney TAO shares currently run the v505 θ price gate while V509 flow accumulators mature (switch to Preview V509 Flow Gate below to add matured EMA price + credited-flow rank scaling; pre-v505 also scaled by 1 − MinerBurned).
           </p>
           <div className="subnet-filter-row" role="group" aria-label="Filter and sort subnets">
             <button
@@ -3069,12 +3094,14 @@ export default function Home() {
                   </small>
                 </article>
                 <article>
-                  <span>RANK-{effectiveGateRank} PRICE × FLOW GATES</span>
+                  <span>{flowGatePreview ? `RANK-${effectiveGateRank} PRICE × FLOW GATES` : `RANK-${effectiveGateRank} PRICE GATE`}</span>
                   <b className={gatePassInfo.combinedGatePassThrough >= 0.75 ? "is-pos" : ""}>
                     {(gatePassInfo.combinedGatePassThrough * 100).toFixed(1)}%
                   </b>
                   <small>
-                    Price {(gatePassInfo.priceGatePassThrough * 100).toFixed(1)}% × Flow {(gatePassInfo.flowGatePassThrough * 100).toFixed(1)}% ({gatePassInfo.flowRank !== null ? `#${gatePassInfo.flowRank}` : "unranked"}, T={flowGateTemperature})
+                    {flowGatePreview
+                      ? `Price ${(gatePassInfo.priceGatePassThrough * 100).toFixed(1)}% × Flow ${(gatePassInfo.flowGatePassThrough * 100).toFixed(1)}% (${gatePassInfo.flowRank !== null ? `#${gatePassInfo.flowRank}` : "unranked"}, T=${flowGateTemperature})`
+                      : `Live Finney · Flow Gate off (dᵢ ${(gatePassInfo.demandShare * 100).toFixed(2)}% vs θ ${(gateBar * 100).toFixed(2)}%)`}
                   </small>
                 </article>
                 <article>
@@ -4363,7 +4390,7 @@ export default function Home() {
                           ? hasTaoShareOverride
                             ? `Hypothetical TAO jump active: ${sharePercent.toFixed(3)}% vs ${derivedSharePercent.toFixed(3)}% EMA-derived${impliedOverrideEma ? ` (implies ~${impliedOverrideEma.emaPrice.toFixed(4)} τ EMA${impliedOverrideEma.cappedByProtocol ? ", above 1.0 τ cap" : ""})` : ""}. Miner burn affects miner sell only (${compactTao(totalTaoPerDay)}/d TAO · ${compactTao(minerLiquidationTaoPerDay)}/d miner sell).`
                             : `Hypothetical TAO emission unlocked — slide to test a TAO share jump above or below ${derivedSharePercent.toFixed(3)}% EMA-derived.`
-                          : `Decoupled (v505; pre-v505 linked burn → TAO): miner burn cuts miner sell only; TAO emission stays locked to EMA + θ + v509 Flow #${gatePassInfo.flowRank ?? "—"} unless hypothetical jump is enabled (${compactTao(totalTaoPerDay)}/d TAO · ${compactTao(minerLiquidationTaoPerDay)}/d miner sell).`}
+                          : `Decoupled (v505; pre-v505 linked burn → TAO): miner burn cuts miner sell only; TAO emission stays locked to ${flowGatePreview ? `EMA + θ + v509 Flow #${gatePassInfo.flowRank ?? "—"} (preview)` : "live EMA + θ price gate (Flow Gate off)"} unless hypothetical jump is enabled (${compactTao(totalTaoPerDay)}/d TAO · ${compactTao(minerLiquidationTaoPerDay)}/d miner sell).`}
                   </p>
                 </div>
 
@@ -4733,14 +4760,17 @@ export default function Home() {
 
       {activeTab === "surfaces" && (
         <div id="panel-surfaces" role="tabpanel" aria-labelledby="tab-surfaces">
-      <section className="selector-band is-secondary-selector flow-gate-band is-flow-active" aria-label="Network theta gate and V509 flow gate visualization">
+      <section className={`selector-band is-secondary-selector flow-gate-band ${flowGatePreview ? "is-flow-active" : ""}`} aria-label="Network theta gate and V509 flow gate visualization">
         <div className="gate-top-row">
           <div>
             <span>NETWORK THETA GATE &amp; V509 FLOW GATE · VISUALIZATION <em className="ownership-tag is-chain">Chain-controlled</em></span>
             <p id="gate-description">Applies to every subnet and both emission surfaces. The price midpoint stays fixed as scenario sliders move.</p>
-            <p role="status">{effectiveGateRank === 0 ? "Price gate off · matured EMA demand passes 100% into the V509 flow gate."
-              : `Rank ${effectiveGateRank} midpoint · θ ${(gateBar * 100).toFixed(3)}% of ${maturityLambda > 0 ? "matured " : ""}EMA demand (v505+; pre-v505 used burn-adjusted demand).`}</p>
-            <p>Controlled by the chain (governance/root) — subnet owners cannot change the price or flow gates. Changing settings here is purely for visualisation (Finney currently runs rank {defaultGateRank}, compiled default 32).</p>
+            <p role="status">{effectiveGateRank === 0
+              ? flowGatePreview
+                ? "Price gate off · matured EMA demand passes 100% into the V509 flow gate preview."
+                : "Price gate off · EMA demand passes 100% (live Finney Flow Gate is off)."
+              : `Rank ${effectiveGateRank} midpoint · θ ${(gateBar * 100).toFixed(3)}% of ${activeMaturityLambda > 0 ? "matured " : ""}EMA demand (v505+; pre-v505 used burn-adjusted demand).`}</p>
+            <p>Controlled by the chain (governance/root) — subnet owners cannot change the price or flow gates. Changing settings here is purely for visualisation (Finney currently runs rank {defaultGateRank}, compiled default 32, with <code>FlowGateEnabled = false</code> while V509 accumulators mature).</p>
           </div>
           <label>
             <span className="sr-only">Theta gate rank</span>
@@ -4760,10 +4790,38 @@ export default function Home() {
         <div className="v509-flow-bar">
           <div className="v509-flow-head">
             <div className="v509-toggle">
-              <strong>V509 Flow Gate · Active</strong> (<code>FlowGateEnabled</code> · <code>FlowPriceMaturityLambda</code>)
+              {flowGatePreview ? (
+                <><strong>V509 Flow Gate · Preview</strong> (<code>FlowGateEnabled = true</code> · <code>FlowPriceMaturityLambda</code>)</>
+              ) : (
+                <><strong>Live Finney · Price Gate only</strong> (<code>FlowGateEnabled = false</code> · <code>λ = 0</code>)</>
+              )}
             </div>
-            {hasCustomFlowParams && (
-              <div className="v509-preset-actions">
+            <div className="v509-preset-actions">
+              <div className="v509-mode-switch" role="group" aria-label="Emission gate mode">
+                <button
+                  type="button"
+                  className={`v509-mode-btn ${!flowGatePreview ? "is-active" : ""}`}
+                  aria-pressed={!flowGatePreview}
+                  onClick={() => {
+                    setFlowGatePreview(false);
+                    clearTaoShareScenario();
+                  }}
+                >
+                  Live (Price Gate)
+                </button>
+                <button
+                  type="button"
+                  className={`v509-mode-btn ${flowGatePreview ? "is-active is-preview" : ""}`}
+                  aria-pressed={flowGatePreview}
+                  onClick={() => {
+                    setFlowGatePreview(true);
+                    clearTaoShareScenario();
+                  }}
+                >
+                  Preview V509 Flow Gate
+                </button>
+              </div>
+              {flowGatePreview && hasCustomFlowParams && (
                 <button
                   type="button"
                   className="price-preset-btn"
@@ -4771,15 +4829,23 @@ export default function Home() {
                 >
                   Reset flow defaults (T=50, λ=1)
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
           <p className="v509-flow-summary">
-            Active 3-stage pipeline: <code>wᵢ = matured_priceᵢ × price_gate × flow_gate</code> · SN{selectedSubnet.netuid} {gatePassInfo.flowRank !== null ? <>ranks <strong>#{gatePassInfo.flowRank}/{gatePassInfo.totalFlowRanked}</strong></> : "is unranked"} (credited {compactSignedTao(gatePassInfo.creditedTao)}{gatePassInfo.flowFromReplay ? `, ${FLOW_REPLAY_CAPTURE} replay #${FLOW_REPLAY_BLOCK.toLocaleString()}` : ", live"}) · price-only {(priceOnlyTaoShare * 100).toFixed(2)}% → modeled <strong>{(derivedTaoShare * 100).toFixed(2)}%</strong>. Drivers: TAO sequestration (60d decay / 30d maturity), short countervoting, conviction locks, and immediate Gamma revenue credit (on-chain V509 records accumulators now while governance tunes parameters).
+            {flowGatePreview ? (
+              <>
+                Previewing post-activation 3-stage pipeline: <code>wᵢ = matured_priceᵢ × price_gate × flow_gate</code> · SN{selectedSubnet.netuid} {gatePassInfo.flowRank !== null ? <>ranks <strong>#{gatePassInfo.flowRank}/{gatePassInfo.totalFlowRanked}</strong></> : "is unranked"} (credited {compactSignedTao(gatePassInfo.creditedTao)}{gatePassInfo.flowFromReplay ? `, ${FLOW_REPLAY_CAPTURE} replay #${FLOW_REPLAY_BLOCK.toLocaleString()}` : ", live"}) · live price-only {(priceOnlyTaoShare * 100).toFixed(2)}% → preview <strong>{(derivedTaoShare * 100).toFixed(2)}%</strong>. Drivers: TAO sequestration (60d decay / 30d maturity), short countervoting, conviction locks, and immediate Gamma revenue credit.
+              </>
+            ) : (
+              <>
+                Matches live Finney &amp; TaoStats today: V509 is recording on-chain flow accumulators in the background, but flow-gated emissions remain disabled until governance activates them. SN{selectedSubnet.netuid} live Price-Only share: <strong>{(derivedTaoShare * 100).toFixed(2)}%</strong>{modeledEmissionRank !== undefined ? ` (Emission rank #${modeledEmissionRank})` : ""} · V509 preview (T={flowGateTemperature}, λ={maturityLambda.toFixed(2)}, flow rank {gatePassInfo.flowRank !== null ? `#${gatePassInfo.flowRank}/${gatePassInfo.totalFlowRanked}` : "—"}): <strong>{(previewFlowTaoShare * 100).toFixed(2)}%</strong>.
+              </>
+            )}
           </p>
 
-          <div id="v509-flow-controls" className="v509-flow-controls">
+          {flowGatePreview && <div id="v509-flow-controls" className="v509-flow-controls">
             <div className="v509-controls-grid">
               <div className="v509-control-cell">
                 <div className="v509-control-top">
@@ -4988,14 +5054,14 @@ export default function Home() {
                 <small>{gatePassInfo.flowRank !== null ? `Rank #${gatePassInfo.flowRank} of ${gatePassInfo.totalFlowRanked} · score ${gatePassInfo.rankingScore.toFixed(2)}` : "No flow rank"}</small>
               </article>
               <article>
-                <span>PRICE-ONLY → V509 SHARE</span>
+                <span>PRICE-ONLY → V509 PREVIEW</span>
                 <b className={derivedTaoShare >= priceOnlyTaoShare ? "is-pos" : "is-neg"}>
                   {(priceOnlyTaoShare * 100).toFixed(2)}% → {(derivedTaoShare * 100).toFixed(2)}%
                 </b>
                 <small>{modeledEmissionRank !== undefined ? `Emission rank #${modeledEmissionRank} · ` : ""}{compactSignedTao((derivedTaoShare - priceOnlyTaoShare) * BLOCK_EMISSION_TAO * BLOCKS_PER_DAY)}/d Δ TAO inflow</small>
               </article>
             </div>
-          </div>
+          </div>}
         </div>
       </section>
 
@@ -5267,7 +5333,7 @@ export default function Home() {
                 ? hasTaoShareOverride
                   ? `Hypothetical TAO jump active: ${sharePercent.toFixed(3)}% vs ${derivedSharePercent.toFixed(3)}% EMA-derived${impliedOverrideEma ? ` (implies ~${impliedOverrideEma.emaPrice.toFixed(4)} τ EMA${impliedOverrideEma.cappedByProtocol ? ", above 1.0 τ EMA cap" : ""})` : ""}. Miner burn cuts miner liquidation only (pre-v505 it cut TAO share).`
                   : `Hypothetical TAO emission unlocked — slide to test a TAO emission jump above or below the current ${derivedSharePercent.toFixed(3)}% EMA-derived share.`
-                : `Decoupled (v505): miner burn cuts miner liquidation only — unlike pre-v505, burning on UID 0 no longer cuts TAO share. TAO emission stays locked to ${derivedSharePercent.toFixed(3)}% (EMA + θ + v509 Flow #${gatePassInfo.flowRank ?? "—"}); check above to model a hypothetical TAO jump.`}</p>
+                : `Decoupled (v505): miner burn cuts miner liquidation only — unlike pre-v505, burning on UID 0 no longer cuts TAO share. TAO emission stays locked to ${derivedSharePercent.toFixed(3)}% (${flowGatePreview ? `EMA + θ + v509 Flow #${gatePassInfo.flowRank ?? "—"} preview` : "live EMA + θ price gate · Flow Gate off"}); check above to model a hypothetical TAO jump.`}</p>
             <div className="alpha-result chain-buy-result">
               <span>NET CHAIN-BUY PRESSURE / DAY</span>
               <div className={`chain-buy-result-values ${netBuyTaoPerDay >= 0 ? "positive" : "negative"}`}>
@@ -5485,7 +5551,7 @@ export default function Home() {
           <article>
             <span>02 · GATES (V505–V509)</span>
             <code>wᵢ = p_mat · g_price · g_flow</code>
-            <p>Matured EMA price (<code>1 − λ · pending/pool</code>) passes through the {effectiveGateRank === 0 ? "disabled price gate" : `fixed rank-${effectiveGateRank} Hill price gate`} and Release 509&apos;s credited-flow rank sigmoid <code>1 / (1 + exp((rank − {flowMidpoint}) / T))</code> (active, T={flowGateTemperature}, λ={maturityLambda.toFixed(2)}). Pre-v505 scaled demand by (1 − MinerBurned).</p>
+            <p>Live Finney currently runs the {effectiveGateRank === 0 ? "disabled price gate" : `fixed rank-${effectiveGateRank} Hill price gate`} with V509&apos;s flow gate off (<code>FlowGateEnabled = false, λ = 0</code>) while accumulators mature. Switching to <strong>Preview V509 Flow Gate</strong> applies matured EMA price (<code>1 − λ · pending/pool</code>) and the credited-flow rank sigmoid <code>1 / (1 + exp((rank − {flowMidpoint}) / T))</code> ({flowGatePreview ? `preview active, T=${flowGateTemperature}, λ=${maturityLambda.toFixed(2)}` : `off — live Price Gate active`}). Pre-v505 scaled demand by (1 − MinerBurned).</p>
           </article>
           <article>
             <span>03 · NET PRESSURE</span>
@@ -5526,7 +5592,7 @@ export default function Home() {
         <div>
           <span>MODEL SOURCE</span>
           <b>Bittensor v505–v509 runtime formula · θ {(gateBar * 100).toFixed(3)}%</b>
-          <small>0.5 τ / block · 12-second blocks · {effectiveGateRank === 0 ? "price gate off" : `rank-${effectiveGateRank} price midpoint`} · v509 flow gate active (T={flowGateTemperature}, λ={maturityLambda.toFixed(2)})</small>
+          <small>0.5 τ / block · 12-second blocks · {effectiveGateRank === 0 ? "price gate off" : `rank-${effectiveGateRank} price midpoint`} · {flowGatePreview ? `v509 flow gate preview (T=${flowGateTemperature}, λ=${maturityLambda.toFixed(2)})` : "live price gate only (v509 FlowGateEnabled = false, λ = 0)"}</small>
         </div>
       </section>
 

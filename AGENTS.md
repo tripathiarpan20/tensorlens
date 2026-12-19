@@ -44,11 +44,13 @@ cap under Bittensor Release 505.
   grayed out / locked to the EMA-driven share by default and unlocks only when
   the user checks `Model hypothetical TAO emission jump`.
 - Maintain the documented Release 505–509 normalization order: matured EMA
-  price (`1 - λ * min(pending/pool, 1)`, default `λ = 1`), Hill price gate
-  (`PriceGateEnabled = true`), credited-flow rank sigmoid
-  (`FlowGateEnabled = true`, always active in the app with default `T = 50`,
-  midpoint `EmissionBarRank = 48`), then enabled-subnet redistribution (no
-  `(1 - MinerBurned)` step).
+  price (`1 - λ * min(pending/pool, 1)`), Hill price gate
+  (`PriceGateEnabled = true`, midpoint `EmissionBarRank = 48`), credited-flow
+  rank sigmoid (`FlowGateEnabled`, `T = 50` when previewed), then enabled-subnet
+  redistribution (no `(1 - MinerBurned)` step). Default the UI to live Finney
+  chain state (`FlowGateEnabled = false, λ = 0`, matching TaoStats) while
+  providing a `Live (Price Gate) / Preview V509 Flow Gate` switch to model
+  post-activation TaoFlow V2.
 - Release 505 lifted the pre-v505 33% minimum miner emission floor and 33%
   combined burn+recycle cap; owner (`<= 33%`, `>= 18%` leased), validator
   (`<= 50%` and strictly `> root_baseline_share`), gamma (`<= 10%` per target),
