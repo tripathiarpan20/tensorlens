@@ -1,5 +1,5 @@
-# Last updated: 16th December 2026 from https://www.bittensor.com/docs/concepts/emissions (verified against live Finney Runtime v508)
-# Finney mainnet note: EmissionBarRank = 48 (updated 23 Nov 2026 at block 9,571,333), SubnetLimit = 160 (block 9,570,424), EmissionGateExponent = 3. Release 505 emission changes went live on Finney mainnet with v506 (2026-12-15 16:20 UTC), unchanged in v507–v508. Release 508 (2026-12-16) added the per-block price-neutral Pool Liquidity Tax (PoolLiquidityTaxBps, 18%/yr target, max 50%/yr) and unified TAO burn/recycle accounting (RemovalMode::Burn default).
+# Last updated: 18th December 2026 from https://www.bittensor.com/docs/concepts/emissions and https://www.bittensor.com/releases/v509-upgrade (verified against live Finney Runtime v509)
+# Finney mainnet note: EmissionBarRank = 48 (updated 23 Nov 2026 at block 9,571,333), SubnetLimit = 160 (block 9,570,424), EmissionGateExponent = 3. Release 505 emission changes went live on Finney mainnet with v506 (2026-12-15 16:20 UTC), unchanged in v507–v509. Release 508 (2026-12-16) added the per-block price-neutral Pool Liquidity Tax (PoolLiquidityTaxBps, 18%/yr target, max 50%/yr) and unified TAO burn/recycle accounting (RemovalMode::Burn default). Release 509 (2026-12-18) reintroduced credited flow via a composable 3-stage pipeline (matured price discount λ, price gate, and credited-flow rank gate; launches with PriceGateEnabled=true, FlowGateEnabled=false, FlowPriceMaturityLambda=0, FlowGateTemperature=50 while recording flow on-chain).
 
 
 # Emissions (/docs/concepts/emissions)
@@ -118,6 +118,34 @@ An emission-disabled subnet receives no TAO-side share; its share is
 redistributed among enabled subnets. That also stops its `tao_in` and
 `alpha_in` pool injection, while its participant-side `alpha_out` continues
 to accrue.
+
+### Composable 3-stage Flow Gate pipeline (Release 509)
+
+**Runtime v509** (`RaoFoundation/subtensor#3501`) keeps the price gate and adds
+subnet-level credited-flow accounting (`R = N − U`, 60-day decay `FlowDecayRate = 432,000`
+blocks and 30-day maturity `FlowMaturityRate = 216,000` blocks) feeding a
+composable 3-stage weight:
+
+```
+pending_fraction_i = min(pending_tao_i / pool_tao_i, 1)
+matured_price_i    = moving_price_i × max(0, 1 − λ × pending_fraction_i)
+price_gate_i       = 1 / (1 + (bar / price_share_i)^3)
+flow_gate_i        = 1 / (1 + exp((flow_rank_i − 48) / T))
+weight_i           = matured_price_i × price_gate_i × flow_gate_i
+emission_share_i   = weight_i / Σ weight
+```
+
+- **Launch defaults (bit-for-bit v508 parity):** `PriceGateEnabled = true`,
+  `FlowGateEnabled = false`, `FlowPriceMaturityLambda (λ) = 0`,
+  `FlowGateTemperature (T) = 50`. Flow recording starts immediately; governance
+  toggles each stage independently without resetting history.
+- **Credited flow & burns:** Ordinary purchases earn
+  `TAO_spent × exp(−t/60) × (1 − exp(−t/30))`; unstaking reduces pending `U`
+  first and counts against flow immediately; alpha burns and Gamma purchases
+  release pending credit immediately.
+- **Ranking order:** V509 ranks eligible enabled subnets with positive
+  post-price-gate weight by signed credited TAO (V600 preview ranks by
+  `credited_tao ÷ √pool_tao`, lower `netuid` wins ties).
 
 The EMA uses an age-dependent smoothing factor:
 

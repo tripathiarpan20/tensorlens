@@ -28,6 +28,9 @@ export type SubnetPoint = {
   alphaOut?: number;
   alphaInPool?: number;
   protocolAlpha?: number;
+  creditedFlowTao?: number;
+  pendingFlowFraction?: number;
+  flowFromReplay?: boolean;
 };
 
 export const LIVE_CAPTURE = "2026-12-16T10:34:00.000Z";
@@ -41,6 +44,13 @@ export const MINER_FRACTION = 0.41;
 export const GATE_RANK = 48;
 export const GATE_BAR = 0.005747271539746091;
 export const GATE_EXPONENT = 3;
+// Release 509 active Flow Gate defaults (always enabled in Tensor Lens).
+export const FLOW_GATE_DEFAULT_ENABLED = true;
+export const FLOW_GATE_DEFAULT_TEMPERATURE = 50;
+export const FLOW_GATE_DEFAULT_MIDPOINT = 48;
+export const FLOW_MATURITY_DEFAULT_LAMBDA = 1;
+export const FLOW_REPLAY_CAPTURE = "2026-12-17";
+export const FLOW_REPLAY_BLOCK = 9743586;
 
 export const SUBNETS: SubnetPoint[] = [
   {
@@ -4217,3 +4227,142 @@ export const INACTIVE_SUBNETS: SubnetPoint[] = [
     "emaFromReference": false
   }
 ];
+
+// Official Bittensor Release 509 illustrative replay baseline (Dec 17, 2026 · Block 9,743,586)
+// from https://www.bittensor.com/releases/v509-upgrade: signed credited TAO (R = N - U)
+// and pending pool TAO fraction min(pending TAO / pool TAO, 1).
+export const V509_FLOW_REPLAY: Record<number, { creditedTao: number; pendingFraction: number }> = {
+  1: { creditedTao: -3184.06, pendingFraction: 0.0 },
+  2: { creditedTao: -782.293, pendingFraction: 0.005936 },
+  3: { creditedTao: -13510.8, pendingFraction: 0.0 },
+  4: { creditedTao: -18178.1, pendingFraction: 0.0 },
+  5: { creditedTao: -3757.97, pendingFraction: 0.0 },
+  6: { creditedTao: -819.727, pendingFraction: 0.003163 },
+  7: { creditedTao: -86.182, pendingFraction: 0.244017 },
+  8: { creditedTao: -2939.78, pendingFraction: 0.0 },
+  9: { creditedTao: -3771.49, pendingFraction: 7.4e-05 },
+  10: { creditedTao: -2748.55, pendingFraction: 0.00361 },
+  11: { creditedTao: -1220.26, pendingFraction: 0.020926 },
+  12: { creditedTao: -436.786, pendingFraction: 0.0 },
+  13: { creditedTao: -2339.81, pendingFraction: 0.0 },
+  14: { creditedTao: -9716.1, pendingFraction: 0.007865 },
+  15: { creditedTao: -5832.53, pendingFraction: 0.0 },
+  16: { creditedTao: -110.063, pendingFraction: 0.483146 },
+  17: { creditedTao: -4772.18, pendingFraction: 0.0 },
+  18: { creditedTao: -1642.24, pendingFraction: 0.0 },
+  19: { creditedTao: -3854.67, pendingFraction: 0.000278 },
+  20: { creditedTao: -1194.02, pendingFraction: 0.0 },
+  21: { creditedTao: -1792.78, pendingFraction: 0.0 },
+  22: { creditedTao: -1051.38, pendingFraction: 0.000858 },
+  23: { creditedTao: -1519.57, pendingFraction: 0.022684 },
+  24: { creditedTao: -1204.67, pendingFraction: 0.010947 },
+  25: { creditedTao: -3021.49, pendingFraction: 0.003644 },
+  26: { creditedTao: -24.6301, pendingFraction: 0.038766 },
+  27: { creditedTao: -821.384, pendingFraction: 0.010576 },
+  28: { creditedTao: -12002.8, pendingFraction: 0.072644 },
+  29: { creditedTao: -1766.19, pendingFraction: 0.0 },
+  30: { creditedTao: -547.824, pendingFraction: 0.0 },
+  31: { creditedTao: -145.561, pendingFraction: 0.005573 },
+  32: { creditedTao: -666.891, pendingFraction: 0.0 },
+  33: { creditedTao: -1355.2, pendingFraction: 0.018005 },
+  34: { creditedTao: -3596.73, pendingFraction: 0.0 },
+  36: { creditedTao: -73.5246, pendingFraction: 0.017747 },
+  37: { creditedTao: -706.307, pendingFraction: 0.0 },
+  38: { creditedTao: -2778.31, pendingFraction: 0.000766 },
+  39: { creditedTao: -56.4694, pendingFraction: 0.075931 },
+  40: { creditedTao: -991.244, pendingFraction: 0.0 },
+  41: { creditedTao: -1979.87, pendingFraction: 0.000315 },
+  42: { creditedTao: -444.108, pendingFraction: 0.016981 },
+  43: { creditedTao: -4993.14, pendingFraction: 0.13743 },
+  44: { creditedTao: -15036.6, pendingFraction: 0.001116 },
+  45: { creditedTao: -925.711, pendingFraction: 0.0 },
+  46: { creditedTao: -1780.66, pendingFraction: 0.017258 },
+  47: { creditedTao: -13.6752, pendingFraction: 0.165722 },
+  48: { creditedTao: 504.516, pendingFraction: 0.005673 },
+  49: { creditedTao: -2149.64, pendingFraction: 0.018917 },
+  50: { creditedTao: -641.046, pendingFraction: 0.055335 },
+  51: { creditedTao: -29718.6, pendingFraction: 0.030163 },
+  52: { creditedTao: -586.086, pendingFraction: 0.000352 },
+  53: { creditedTao: -9032.54, pendingFraction: 0.012781 },
+  54: { creditedTao: -1667.31, pendingFraction: 0.023854 },
+  55: { creditedTao: -1495.75, pendingFraction: 0.00695 },
+  56: { creditedTao: -5560.54, pendingFraction: 0.0 },
+  57: { creditedTao: -10.4875, pendingFraction: 0.30352 },
+  58: { creditedTao: -651.885, pendingFraction: 0.001235 },
+  59: { creditedTao: -197.007, pendingFraction: 0.002802 },
+  60: { creditedTao: -1460.99, pendingFraction: 0.001625 },
+  61: { creditedTao: -3199.88, pendingFraction: 0.005766 },
+  62: { creditedTao: -5800.05, pendingFraction: 0.0 },
+  63: { creditedTao: -1960.24, pendingFraction: 0.00185 },
+  64: { creditedTao: -30285.3, pendingFraction: 1.8e-05 },
+  65: { creditedTao: -1313.49, pendingFraction: 0.006228 },
+  66: { creditedTao: -1192.24, pendingFraction: 0.298794 },
+  67: { creditedTao: -592.633, pendingFraction: 0.079111 },
+  68: { creditedTao: -9237.4, pendingFraction: 7.4e-05 },
+  69: { creditedTao: -807.203, pendingFraction: 0.0 },
+  70: { creditedTao: -101.026, pendingFraction: 0.135158 },
+  71: { creditedTao: -1505.82, pendingFraction: 0.020872 },
+  72: { creditedTao: -805.574, pendingFraction: 0.014303 },
+  73: { creditedTao: -1261.28, pendingFraction: 0.0 },
+  74: { creditedTao: 380.654, pendingFraction: 0.133504 },
+  75: { creditedTao: -5114.33, pendingFraction: 0.002983 },
+  76: { creditedTao: -76.9395, pendingFraction: 0.015561 },
+  77: { creditedTao: -1367.89, pendingFraction: 0.0 },
+  78: { creditedTao: -19.1599, pendingFraction: 0.170799 },
+  79: { creditedTao: -1184.09, pendingFraction: 0.004703 },
+  80: { creditedTao: -3213.06, pendingFraction: 0.0 },
+  81: { creditedTao: -2026.13, pendingFraction: 0.0 },
+  82: { creditedTao: -522.316, pendingFraction: 0.006849 },
+  83: { creditedTao: -1712.91, pendingFraction: 0.0 },
+  84: { creditedTao: 26.6259, pendingFraction: 0.142694 },
+  85: { creditedTao: -2621.48, pendingFraction: 0.0 },
+  86: { creditedTao: -76.519, pendingFraction: 0.439498 },
+  87: { creditedTao: -189.494, pendingFraction: 0.147692 },
+  88: { creditedTao: -684.213, pendingFraction: 0.000941 },
+  89: { creditedTao: -465.547, pendingFraction: 0.0 },
+  90: { creditedTao: -1999.46, pendingFraction: 0.004079 },
+  91: { creditedTao: -945.102, pendingFraction: 0.0 },
+  92: { creditedTao: -994.793, pendingFraction: 0.006174 },
+  93: { creditedTao: -4333.18, pendingFraction: 0.001459 },
+  94: { creditedTao: -112.186, pendingFraction: 0.009873 },
+  96: { creditedTao: -1043.75, pendingFraction: 0.0 },
+  97: { creditedTao: -3433.78, pendingFraction: 0.005399 },
+  98: { creditedTao: -1008.76, pendingFraction: 0.0 },
+  99: { creditedTao: -108.785, pendingFraction: 0.047975 },
+  100: { creditedTao: -523.15, pendingFraction: 0.0 },
+  101: { creditedTao: -375.341, pendingFraction: 0.0 },
+  102: { creditedTao: -1284.13, pendingFraction: 0.008155 },
+  103: { creditedTao: -178.196, pendingFraction: 0.113815 },
+  105: { creditedTao: -1313.16, pendingFraction: 0.039627 },
+  106: { creditedTao: -883.583, pendingFraction: 0.0 },
+  107: { creditedTao: -8755.05, pendingFraction: 0.007695 },
+  108: { creditedTao: -157.6, pendingFraction: 0.026936 },
+  110: { creditedTao: -3167.06, pendingFraction: 0.003593 },
+  111: { creditedTao: -865.57, pendingFraction: 0.0 },
+  112: { creditedTao: -239.896, pendingFraction: 0.0 },
+  113: { creditedTao: 39.8033, pendingFraction: 0.050016 },
+  114: { creditedTao: -3610.45, pendingFraction: 0.0 },
+  115: { creditedTao: -568.459, pendingFraction: 0.0 },
+  116: { creditedTao: -274.291, pendingFraction: 0.018339 },
+  117: { creditedTao: -345.406, pendingFraction: 0.028118 },
+  118: { creditedTao: -1780.03, pendingFraction: 0.014419 },
+  119: { creditedTao: -499.535, pendingFraction: 0.0 },
+  120: { creditedTao: -12851.9, pendingFraction: 0.007242 },
+  121: { creditedTao: -563.567, pendingFraction: 0.0 },
+  122: { creditedTao: -334.919, pendingFraction: 0.0 },
+  123: { creditedTao: -1349.7, pendingFraction: 0.0 },
+  124: { creditedTao: -2440.25, pendingFraction: 0.00186 },
+  125: { creditedTao: -980.616, pendingFraction: 0.0 },
+  126: { creditedTao: -513.595, pendingFraction: 0.003964 },
+  127: { creditedTao: -477.946, pendingFraction: 0.009937 },
+  128: { creditedTao: -193.334, pendingFraction: 0.0 },
+  129: { creditedTao: -13.3721, pendingFraction: 0.22253 },
+  130: { creditedTao: 15.8681, pendingFraction: 0.269675 },
+  131: { creditedTao: 57.3182, pendingFraction: 0.15404 },
+  132: { creditedTao: -21.5795, pendingFraction: 0.290098 },
+  133: { creditedTao: -0.4797, pendingFraction: 0.320992 },
+  135: { creditedTao: 158.489, pendingFraction: 0.104645 },
+  136: { creditedTao: 4.2164, pendingFraction: 0.602961 },
+  137: { creditedTao: 16.3026, pendingFraction: 0.696218 },
+  139: { creditedTao: 4.0244, pendingFraction: 0.820513 },
+};

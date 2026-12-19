@@ -37,15 +37,18 @@ cap under Bittensor Release 505.
 
 ## Model invariants
 
-- Under Bittensor Release 505 (live on Finney mainnet since `v506`, unchanged
-  in `v507`), `MinerBurned` (UID 0 / owner-hotkey burn) no longer scales
-  inter-subnet TAO emission shares (pre-v505 it scaled demand by
+- Under Bittensor Release 505–509, `MinerBurned` (UID 0 / owner-hotkey burn) no
+  longer scales inter-subnet TAO emission shares (pre-v505 it scaled demand by
   `1 - MinerBurned`). Keep Miner burn and TAO emission decoupled: miner burn
   reduces miner alpha liquidation only, while the TAO emission slider stays
   grayed out / locked to the EMA-driven share by default and unlocks only when
   the user checks `Model hypothetical TAO emission jump`.
-- Maintain the documented Release 505 normalization order: EMA demand share,
-  Hill gate, then enabled-subnet redistribution (no `(1 - MinerBurned)` step).
+- Maintain the documented Release 505–509 normalization order: matured EMA
+  price (`1 - λ * min(pending/pool, 1)`, default `λ = 1`), Hill price gate
+  (`PriceGateEnabled = true`), credited-flow rank sigmoid
+  (`FlowGateEnabled = true`, always active in the app with default `T = 50`,
+  midpoint `EmissionBarRank = 48`), then enabled-subnet redistribution (no
+  `(1 - MinerBurned)` step).
 - Release 505 lifted the pre-v505 33% minimum miner emission floor and 33%
   combined burn+recycle cap; owner (`<= 33%`, `>= 18%` leased), validator
   (`<= 50%` and strictly `> root_baseline_share`), gamma (`<= 10%` per target),
