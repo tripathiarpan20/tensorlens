@@ -183,6 +183,8 @@ a { color: inherit; }
 .conviction-rules-card code { color: var(--blue); font-weight: 700; }
 
 .gamma-shell { box-shadow: 10px 10px 0 #8c52ff; }
+.gamma-shell .model-head p { text-transform: none; }
+.sym-lower { text-transform: none; }
 .conviction-kpi-grid b.is-gamma { color: #6832d6; }
 .conviction-refresh-btn.is-gamma-btn { border-color: #b48cff; background: rgba(140,82,255,.16); color: #dac4ff; }
 .conviction-refresh-btn.is-gamma-btn:hover:not(:disabled), .conviction-refresh-btn.is-gamma-btn:focus-visible:not(:disabled) { background: #8c52ff; color: #fff; }

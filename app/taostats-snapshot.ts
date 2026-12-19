@@ -418,11 +418,11 @@ export function buildGammaSubnetsSnapshot(envelope: TaoStatsEnvelope): GammaSubn
         gammaEmissionWhitelisted: optionalBoolean(row.gamma_emission_whitelisted),
         gammaPrice: gammaPrice !== null && gammaPrice >= 0 ? gammaPrice : null,
         spotPrice: Math.max(0, finite(row.price)),
-        gammaMinted: Math.max(0, finite(row.gamma_minted ?? row.gamma_bought)),
-        gammaSpent: Math.max(0, finite(row.gamma_spent ?? row.gamma_with_services)),
-        gammaOutstanding: Math.max(0, finite(row.gamma_outstanding ?? row.gamma_unassigned)),
-        gammaLooseBalance: Math.max(0, finite(row.gamma_loose_balance)),
-        gammaWrittenOff: Math.max(0, finite(row.gamma_written_off)),
+        gammaMinted: Math.max(0, perToken(row.gamma_minted ?? row.gamma_bought)),
+        gammaSpent: Math.max(0, perToken(row.gamma_spent ?? row.gamma_with_services)),
+        gammaOutstanding: Math.max(0, perToken(row.gamma_outstanding ?? row.gamma_unassigned)),
+        gammaLooseBalance: Math.max(0, perToken(row.gamma_loose_balance)),
+        gammaWrittenOff: Math.max(0, perToken(row.gamma_written_off)),
         taoSpentOnGamma: Math.max(0, perToken(row.tao_spent_on_gamma)),
         alphaBurnedTotal: Math.max(0, perToken(row.alpha_burned_for_gamma)),
         alphaBurnedTaoSource: Math.max(0, perToken(row.alpha_burned_for_gamma_tao_source)),
@@ -466,7 +466,7 @@ export function buildGammaDepositsSnapshot(
       const coldkey = optionalString(row.coldkey);
       const hotkey = optionalString(row.hotkey);
       if (id === null || id < 0 || !coldkey || !hotkey) return null;
-      const cap = optionalFinite(row.daily_spend_cap);
+      const cap = optionalPerToken(row.daily_spend_cap);
       const events = Array.isArray(row.change)
         ? row.change.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
         : [];
@@ -475,10 +475,10 @@ export function buildGammaDepositsSnapshot(
         coldkey,
         hotkey,
         spender: optionalString(row.spender),
-        balanceGamma: Math.max(0, finite(row.balance)),
-        spendableNowGamma: Math.max(0, finite(row.spendable_now)),
-        dailySpendCapGamma: cap !== null && cap >= 0 ? cap : null,
-        bucketAvailableGamma: Math.max(0, finite(row.bucket_available)),
+        balanceGamma: Math.max(0, perToken(row.balance)),
+        spendableNowGamma: Math.max(0, perToken(row.spendable_now)),
+        dailySpendCapGamma: cap,
+        bucketAvailableGamma: Math.max(0, perToken(row.bucket_available)),
         latestEvents: events,
         blockNumber: Math.max(0, Math.trunc(finite(row.spendable_block ?? row.block_number))),
         timestamp: typeof row.timestamp === "string" ? row.timestamp : "",

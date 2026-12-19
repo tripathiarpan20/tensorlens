@@ -3880,7 +3880,7 @@ export default function Home() {
               <b>{selectedGammaPool ? compactGamma(selectedGammaPool.gammaMinted) : "—"}</b>
               <small>
                 {selectedGammaPool
-                  ? `${selectedGammaPool.mintCount.toLocaleString()} mints · ${compactTao(selectedGammaPool.taoSpentOnGamma)} TAO spent · ${compactAlpha(selectedGammaPool.alphaBurnedTotal)} burned (${(selectedGammaSummary.taoSourceBurnShare * 100).toFixed(0)}% TAO / ${(selectedGammaSummary.stakeSourceBurnShare * 100).toFixed(0)}% stake)`
+                  ? `${selectedGammaPool.mintCount.toLocaleString()} mints · ${compactTao(selectedGammaPool.taoSpentOnGamma)} TAO spent · ${compactAlpha(selectedGammaPool.alphaBurnedTotal)} burned (${(selectedGammaSummary.taoSourceBurnShare * 100).toFixed(0)}% TAO · ${(selectedGammaSummary.stakeSourceBurnShare * 100).toFixed(0)}% stake${selectedGammaSummary.emissionSourceBurnShare > 0.005 ? ` · ${(selectedGammaSummary.emissionSourceBurnShare * 100).toFixed(0)}% emission` : ""})`
                   : "All-time USD-valued Gamma minted via alpha burns"}
               </small>
             </article>
@@ -4081,8 +4081,8 @@ export default function Home() {
                         <th>Minted</th>
                         <th>Spent / Util</th>
                         <th>Outstanding</th>
-                        <th>TAO Spent / α Burned</th>
-                        <th>Emission γ</th>
+                        <th>TAO Spent / <span className="sym-lower">α</span> Burned</th>
+                        <th>Emission <span className="sym-lower">γ</span></th>
                       </tr>
                     </thead>
                     <tbody>

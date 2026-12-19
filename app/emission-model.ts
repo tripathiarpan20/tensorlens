@@ -2326,6 +2326,7 @@ export type GammaSubnetPoolSummary = {
   utilizationRate: number;
   taoSourceBurnShare: number;
   stakeSourceBurnShare: number;
+  emissionSourceBurnShare: number;
   mintValuationPrice: number | null;
   priceSpreadPct: number | null;
   outgoingDestinations: GammaEmissionDestination[];
@@ -2385,6 +2386,7 @@ export function summarizeGammaPool(
       utilizationRate: 0,
       taoSourceBurnShare: 0,
       stakeSourceBurnShare: 0,
+      emissionSourceBurnShare: 0,
       mintValuationPrice: fallbackSpotPrice > 0 ? fallbackSpotPrice : null,
       priceSpreadPct: null,
       outgoingDestinations: [],
@@ -2404,6 +2406,9 @@ export function summarizeGammaPool(
   const stakeSourceBurnShare = burnedSum > 0
     ? clamp(row.alphaBurnedStakeSource / burnedSum, 0, 1)
     : 0;
+  const emissionSourceBurnShare = burnedSum > 0
+    ? clamp(1 - taoSourceBurnShare - stakeSourceBurnShare, 0, 1)
+    : 0;
   const spot = row.spotPrice > 0 ? row.spotPrice : fallbackSpotPrice;
   const mintValuationPrice = row.gammaPrice !== null && spot > 0
     ? Math.min(row.gammaPrice, spot)
@@ -2418,6 +2423,7 @@ export function summarizeGammaPool(
     utilizationRate,
     taoSourceBurnShare,
     stakeSourceBurnShare,
+    emissionSourceBurnShare,
     mintValuationPrice,
     priceSpreadPct,
     outgoingDestinations: [...row.emissionDestinations].sort(

@@ -1243,15 +1243,15 @@ test("buildGammaSubnetsSnapshot, buildGammaDepositsSnapshot, and summarizeGammaP
         gamma_emission_whitelisted: false,
         gamma_price: "0.0160",
         price: "0.0170",
-        gamma_minted: "1000.5",
-        gamma_spent: "400.2",
-        gamma_outstanding: "600.3",
-        gamma_loose_balance: "12.5",
+        gamma_minted: "1000500000000", // 1,000.5 Gamma ($1,000.50) in 1e9 raw units
+        gamma_spent: "400200000000", // 400.2 Gamma
+        gamma_outstanding: "600300000000", // 600.3 Gamma
+        gamma_loose_balance: "12500000000", // 12.5 Gamma
         gamma_written_off: "0",
         tao_spent_on_gamma: "500000000000", // 500 TAO
         alpha_burned_for_gamma: "20000000000000", // 20,000 alpha
         alpha_burned_for_gamma_tao_source: "15000000000000", // 15,000 alpha
-        alpha_burned_for_gamma_stake_source: "5000000000000", // 5,000 alpha
+        alpha_burned_for_gamma_stake_source: "4000000000000", // 4,000 alpha (remaining 1,000 = 5% emission)
         deposit_count: "14",
         mint_count: "42",
         spend_count: "180",
@@ -1312,6 +1312,10 @@ test("buildGammaSubnetsSnapshot, buildGammaDepositsSnapshot, and summarizeGammaP
   const sn3 = gammaSnap.subnets[0];
   const sn51 = gammaSnap.subnets[1];
   const sn99 = gammaSnap.subnets[2];
+  assert.equal(sn3.gammaMinted, 1000.5);
+  assert.equal(sn3.gammaSpent, 400.2);
+  assert.equal(sn3.gammaOutstanding, 600.3);
+  assert.equal(sn3.gammaLooseBalance, 12.5);
   assert.equal(sn3.taoSpentOnGamma, 500);
   assert.equal(sn3.alphaBurnedTotal, 20_000);
   assert.equal(sn3.emissionDestinations.length, 1);
@@ -1325,7 +1329,8 @@ test("buildGammaSubnetsSnapshot, buildGammaDepositsSnapshot, and summarizeGammaP
   const sn3Summary = summarizeGammaPool(sn3, gammaSnap.subnets, 3);
   assert.ok(Math.abs(sn3Summary.utilizationRate - 400.2 / 1000.5) < 1e-9);
   assert.ok(Math.abs(sn3Summary.taoSourceBurnShare - 0.75) < 1e-9);
-  assert.ok(Math.abs(sn3Summary.stakeSourceBurnShare - 0.25) < 1e-9);
+  assert.ok(Math.abs(sn3Summary.stakeSourceBurnShare - 0.20) < 1e-9);
+  assert.ok(Math.abs(sn3Summary.emissionSourceBurnShare - 0.05) < 1e-9);
   assert.equal(sn3Summary.mintValuationPrice, 0.016);
 
   const sn51Summary = summarizeGammaPool(sn51, gammaSnap.subnets, 51);
@@ -1349,10 +1354,10 @@ test("buildGammaSubnetsSnapshot, buildGammaDepositsSnapshot, and summarizeGammaP
         coldkey: "5ColdA",
         hotkey: "5HotA",
         spender: "5HotA",
-        balance: "120.5",
-        spendable_now: "50.0",
-        daily_spend_cap: "50.0",
-        bucket_available: "50.0",
+        balance: "120500000000", // 120.5 Gamma
+        spendable_now: "50000000000", // 50.0 Gamma
+        daily_spend_cap: "50000000000",
+        bucket_available: "50000000000",
         change: ["mint", "spend"],
         spendable_block: 9745010,
         timestamp: "2026-12-19T10:00:00Z",
@@ -1362,10 +1367,10 @@ test("buildGammaSubnetsSnapshot, buildGammaDepositsSnapshot, and summarizeGammaP
         coldkey: "5ColdB",
         hotkey: "5HotB",
         spender: null,
-        balance: "480.0",
-        spendable_now: "480.0",
+        balance: "480000000000", // 480.0 Gamma
+        spendable_now: "480000000000",
         daily_spend_cap: null,
-        bucket_available: "480.0",
+        bucket_available: "480000000000",
         change: ["emission_mint"],
         spendable_block: 9745012,
         timestamp: "2026-12-19T10:01:00Z",
