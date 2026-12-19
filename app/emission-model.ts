@@ -2268,3 +2268,202 @@ export function computeRateLimitCooldownMs(
   const expiringTimestamp = recent[excess - 1];
   return Math.max(0, expiringTimestamp + windowMs - nowMs + safetyBufferMs);
 }
+
+// --- Gamma pool status model (/v1/gamma/subnets & /v1/gamma/deposits) ---
+
+export type GammaEmissionDestination = {
+  targetNetuid: number;
+  share: number;
+};
+
+export type GammaSubnetPoolRow = {
+  netuid: number;
+  gammaEnabled: boolean | null;
+  gammaEmissionWhitelisted: boolean | null;
+  gammaPrice: number | null;
+  spotPrice: number;
+  gammaMinted: number;
+  gammaSpent: number;
+  gammaOutstanding: number;
+  gammaLooseBalance: number;
+  gammaWrittenOff: number;
+  taoSpentOnGamma: number;
+  alphaBurnedTotal: number;
+  alphaBurnedTaoSource: number;
+  alphaBurnedStakeSource: number;
+  depositCount: number;
+  mintCount: number;
+  spendCount: number;
+  firstMintBlock: number | null;
+  lastActivityBlock: number | null;
+  emissionDestinations: GammaEmissionDestination[];
+};
+
+export type GammaDepositRow = {
+  netuid: number;
+  coldkey: string;
+  hotkey: string;
+  spender: string | null;
+  balanceGamma: number;
+  spendableNowGamma: number;
+  dailySpendCapGamma: number | null;
+  bucketAvailableGamma: number;
+  latestEvents: string[];
+  blockNumber: number;
+  timestamp: string;
+};
+
+export type GammaPoolStatus = "active" | "enabled-idle" | "disabled" | "uninitialized";
+
+export type GammaIncomingSource = {
+  sourceNetuid: number;
+  share: number;
+};
+
+export type GammaSubnetPoolSummary = {
+  poolStatus: GammaPoolStatus;
+  poolStatusLabel: string;
+  utilizationRate: number;
+  taoSourceBurnShare: number;
+  stakeSourceBurnShare: number;
+  mintValuationPrice: number | null;
+  priceSpreadPct: number | null;
+  outgoingDestinations: GammaEmissionDestination[];
+  incomingSources: GammaIncomingSource[];
+};
+
+export type GammaNetworkTotals = {
+  subnetCount: number;
+  enabledCount: number;
+  activeCount: number;
+  whitelistedCount: number;
+  totalMintedGamma: number;
+  totalSpentGamma: number;
+  totalOutstandingGamma: number;
+  totalLooseGamma: number;
+  totalTaoSpent: number;
+  totalAlphaBurned: number;
+  totalDeposits: number;
+  utilizationRate: number;
+};
+
+export function classifyGammaPoolStatus(row: Pick<
+  GammaSubnetPoolRow,
+  "gammaEnabled" | "gammaMinted" | "gammaOutstanding" | "gammaLooseBalance"
+> | null | undefined): { status: GammaPoolStatus; label: string } {
+  if (!row) return { status: "uninitialized", label: "Pending live feed" };
+  const hasActivity = row.gammaMinted > 0 || row.gammaOutstanding > 0 || row.gammaLooseBalance > 0;
+  if (row.gammaEnabled === false) {
+    return { status: "disabled", label: hasActivity ? "Disabled (legacy balance)" : "Minting disabled" };
+  }
+  if (hasActivity) return { status: "active", label: "Active pool" };
+  if (row.gammaEnabled === true) return { status: "enabled-idle", label: "Enabled · No mints" };
+  return { status: "uninitialized", label: "No Gamma state" };
+}
+
+export function summarizeGammaPool(
+  row: GammaSubnetPoolRow | null | undefined,
+  allRows: GammaSubnetPoolRow[],
+  netuid: number,
+  fallbackSpotPrice = 0,
+): GammaSubnetPoolSummary {
+  const { status: poolStatus, label: poolStatusLabel } = classifyGammaPoolStatus(row);
+  const incomingSources: GammaIncomingSource[] = [];
+  for (const peer of allRows) {
+    for (const dest of peer.emissionDestinations) {
+      if (dest.targetNetuid === netuid && dest.share > 0) {
+        incomingSources.push({ sourceNetuid: peer.netuid, share: dest.share });
+      }
+    }
+  }
+  incomingSources.sort((a, b) => b.share - a.share || a.sourceNetuid - b.sourceNetuid);
+
+  if (!row) {
+    return {
+      poolStatus,
+      poolStatusLabel,
+      utilizationRate: 0,
+      taoSourceBurnShare: 0,
+      stakeSourceBurnShare: 0,
+      mintValuationPrice: fallbackSpotPrice > 0 ? fallbackSpotPrice : null,
+      priceSpreadPct: null,
+      outgoingDestinations: [],
+      incomingSources,
+    };
+  }
+
+  const utilizationRate = row.gammaMinted > 0
+    ? clamp(row.gammaSpent / row.gammaMinted, 0, 1)
+    : 0;
+  const burnedSum = row.alphaBurnedTotal > 0
+    ? row.alphaBurnedTotal
+    : row.alphaBurnedTaoSource + row.alphaBurnedStakeSource;
+  const taoSourceBurnShare = burnedSum > 0
+    ? clamp(row.alphaBurnedTaoSource / burnedSum, 0, 1)
+    : 0;
+  const stakeSourceBurnShare = burnedSum > 0
+    ? clamp(row.alphaBurnedStakeSource / burnedSum, 0, 1)
+    : 0;
+  const spot = row.spotPrice > 0 ? row.spotPrice : fallbackSpotPrice;
+  const mintValuationPrice = row.gammaPrice !== null && spot > 0
+    ? Math.min(row.gammaPrice, spot)
+    : row.gammaPrice ?? (spot > 0 ? spot : null);
+  const priceSpreadPct = row.gammaPrice !== null && spot > 0
+    ? (row.gammaPrice - spot) / spot
+    : null;
+
+  return {
+    poolStatus,
+    poolStatusLabel,
+    utilizationRate,
+    taoSourceBurnShare,
+    stakeSourceBurnShare,
+    mintValuationPrice,
+    priceSpreadPct,
+    outgoingDestinations: [...row.emissionDestinations].sort(
+      (a, b) => b.share - a.share || a.targetNetuid - b.targetNetuid,
+    ),
+    incomingSources,
+  };
+}
+
+export function computeGammaNetworkTotals(rows: GammaSubnetPoolRow[]): GammaNetworkTotals {
+  let enabledCount = 0;
+  let activeCount = 0;
+  let whitelistedCount = 0;
+  let totalMintedGamma = 0;
+  let totalSpentGamma = 0;
+  let totalOutstandingGamma = 0;
+  let totalLooseGamma = 0;
+  let totalTaoSpent = 0;
+  let totalAlphaBurned = 0;
+  let totalDeposits = 0;
+
+  for (const row of rows) {
+    if (row.gammaEnabled === true) enabledCount++;
+    if (classifyGammaPoolStatus(row).status === "active") activeCount++;
+    if (row.gammaEmissionWhitelisted === true) whitelistedCount++;
+    totalMintedGamma += Math.max(0, row.gammaMinted);
+    totalSpentGamma += Math.max(0, row.gammaSpent);
+    totalOutstandingGamma += Math.max(0, row.gammaOutstanding);
+    totalLooseGamma += Math.max(0, row.gammaLooseBalance);
+    totalTaoSpent += Math.max(0, row.taoSpentOnGamma);
+    totalAlphaBurned += Math.max(0, row.alphaBurnedTotal);
+    totalDeposits += Math.max(0, row.depositCount);
+  }
+
+  return {
+    subnetCount: rows.length,
+    enabledCount,
+    activeCount,
+    whitelistedCount,
+    totalMintedGamma,
+    totalSpentGamma,
+    totalOutstandingGamma,
+    totalLooseGamma,
+    totalTaoSpent,
+    totalAlphaBurned,
+    totalDeposits,
+    utilizationRate: totalMintedGamma > 0 ? clamp(totalSpentGamma / totalMintedGamma, 0, 1) : 0,
+  };
+}

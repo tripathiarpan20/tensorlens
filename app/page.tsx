@@ -35,6 +35,8 @@ import {
   calculateMinerLiquidation,
   calculateSubnetGatePassThrough,
   calculateTaoShare,
+  classifyGammaPoolStatus,
+  computeGammaNetworkTotals,
   computeRateLimitCooldownMs,
   CONVICTION_MIN_SUBNET_AGE_BLOCKS,
   CONVICTION_TAKEOVER_SHARE,
@@ -59,6 +61,7 @@ import {
   resolveSubnetEmissionWeights,
   setEmissionWeightSlot,
   solveEmaForTaoShare,
+  summarizeGammaPool,
   TAOSTATS_FREE_TIER_LIMIT,
   TAOSTATS_RATE_LIMIT_WINDOW_MS,
   validateEmissionWeights,
@@ -69,14 +72,22 @@ import {
   type EmissionWeights,
   type FlowGateOptions,
   type FlowRankMode,
+  type GammaSubnetPoolRow,
   type MaturityRegime,
   type ModeledSubnetPoint,
   type RootPropMaturityProjection,
 } from "./emission-model";
-import type { ConvictionSnapshot, LiveSnapshot } from "./taostats-snapshot";
+import type {
+  ConvictionSnapshot,
+  GammaDepositsSnapshot,
+  GammaSubnetsSnapshot,
+  LiveSnapshot,
+} from "./taostats-snapshot";
 
 type SurfaceMode = "alpha" | "pressure";
-type WorkspaceTab = "surfaces" | "maturity" | "conviction";
+type WorkspaceTab = "surfaces" | "maturity" | "conviction" | "gamma";
+type GammaTableFilter = "all" | "active" | "enabled" | "whitelisted" | "routing";
+type GammaTableSort = "minted" | "spent" | "outstanding" | "tao-spent" | "netuid";
 
 function surfaceValue(
   mode: SurfaceMode,
@@ -141,6 +152,14 @@ function compactUnsignedUsd(value: number) {
   if (amount >= 1_000_000) return `$${(amount / 1_000_000).toFixed(2)}m`;
   if (amount >= 1_000) return `$${(amount / 1_000).toFixed(1)}k`;
   return `$${amount.toFixed(0)}`;
+}
+
+function compactGamma(value: number) {
+  const amount = Math.max(0, Number.isFinite(value) ? value : 0);
+  if (amount >= 1_000_000) return `$${(amount / 1_000_000).toFixed(2)}m`;
+  if (amount >= 1_000) return `$${(amount / 1_000).toFixed(1)}k`;
+  if (amount >= 10) return `$${amount.toFixed(1)}`;
+  return `$${amount.toFixed(2)}`;
 }
 
 function compactAlpha(value: number) {
@@ -1401,7 +1420,7 @@ export default function Home() {
   );
   const [rootPropScenarioEnabled, setRootPropScenarioEnabled] = useState(false);
   const [hypotheticalRootPropPct, setHypotheticalRootPropPct] = useState(referenceSubnet.rootProportion * 100);
-  const effectiveRootPropOverride = rootPropScenarioEnabled && activeTab !== "conviction"
+  const effectiveRootPropOverride = rootPropScenarioEnabled && activeTab !== "conviction" && activeTab !== "gamma"
     ? Math.min(1, Math.max(0.05, hypotheticalRootPropPct / 100))
     : null;
   const hypotheticalTotalAlpha = effectiveRootPropOverride !== null
@@ -1544,6 +1563,17 @@ export default function Home() {
   const [convictionFilter, setConvictionFilter] = useState<"all" | "owner" | "challengers">("all");
   const [expandedHotkeys, setExpandedHotkeys] = useState<Record<string, boolean>>({});
   const [copiedAddress, setCopiedAddress] = useState<string | null>(null);
+  const gammaInFlightRef = useRef(false);
+  const gammaDepositsInFlightRef = useRef<number | null>(null);
+  const [gammaSnapshot, setGammaSnapshot] = useState<GammaSubnetsSnapshot | null>(null);
+  const [gammaStatus, setGammaStatus] = useState<"idle" | "cooldown" | "loading" | "live" | "error">("idle");
+  const [gammaError, setGammaError] = useState("");
+  const [gammaReadyAtMs, setGammaReadyAtMs] = useState<number | null>(null);
+  const [gammaDepositsCache, setGammaDepositsCache] = useState<Record<number, GammaDepositsSnapshot>>({});
+  const [gammaDepositsStatus, setGammaDepositsStatus] = useState<"idle" | "loading" | "live" | "error">("idle");
+  const [gammaDepositsError, setGammaDepositsError] = useState("");
+  const [gammaTableFilter, setGammaTableFilter] = useState<GammaTableFilter>("all");
+  const [gammaTableSort, setGammaTableSort] = useState<GammaTableSort>("minted");
 
   const burn = burnPercent / 100;
   const derivedTaoShare = calculateTaoShare(
@@ -1845,6 +1875,85 @@ export default function Home() {
       Math.max(0, ((TAOSTATS_RATE_LIMIT_WINDOW_MS - Math.max(0, convictionReadyAtMs - nowMs)) / TAOSTATS_RATE_LIMIT_WINDOW_MS) * 100),
     )
     : 0;
+  const gammaCooldownSeconds = gammaReadyAtMs !== null
+    ? Math.max(0, Math.ceil((gammaReadyAtMs - nowMs) / 1_000))
+    : 0;
+  const gammaCooldownProgressPct = gammaReadyAtMs !== null
+    ? Math.min(
+      100,
+      Math.max(0, ((TAOSTATS_RATE_LIMIT_WINDOW_MS - Math.max(0, gammaReadyAtMs - nowMs)) / TAOSTATS_RATE_LIMIT_WINDOW_MS) * 100),
+    )
+    : 0;
+  const gammaRows = useMemo(() => gammaSnapshot?.subnets ?? [], [gammaSnapshot]);
+  const gammaRowByNetuid = useMemo(
+    () => new Map(gammaRows.map((row) => [row.netuid, row])),
+    [gammaRows],
+  );
+  const subnetByNetuid = useMemo(
+    () => new Map(allSubnets.map((subnet) => [subnet.netuid, subnet])),
+    [allSubnets],
+  );
+  const selectedGammaPool: GammaSubnetPoolRow | null = gammaRowByNetuid.get(selectedSubnet.netuid) ?? null;
+  const selectedGammaSummary = useMemo(
+    () => summarizeGammaPool(selectedGammaPool, gammaRows, selectedSubnet.netuid, selectedSubnet.spotPrice),
+    [gammaRows, selectedGammaPool, selectedSubnet.netuid, selectedSubnet.spotPrice],
+  );
+  const gammaNetworkTotals = useMemo(
+    () => computeGammaNetworkTotals(gammaRows),
+    [gammaRows],
+  );
+  const selectedGammaDeposits = gammaDepositsCache[selectedSubnet.netuid] ?? null;
+  const gammaLeaderboardEntries = useMemo(() => {
+    const netuids = new Set<number>([
+      ...allSubnets.map((subnet) => subnet.netuid),
+      ...gammaRows.map((row) => row.netuid),
+    ]);
+    const combined = [...netuids].map((id) => {
+      const subnet = subnetByNetuid.get(id) ?? null;
+      const pool = gammaRowByNetuid.get(id) ?? null;
+      const status = classifyGammaPoolStatus(pool);
+      const outgoingGammaShare = resolveGammaShare(subnet?.gammaShare, 0);
+      const hasEmissionRouting = outgoingGammaShare > 0.0005 || (pool?.emissionDestinations.length ?? 0) > 0;
+      return {
+        netuid: id,
+        name: subnet?.name ?? `Subnet ${id}`,
+        spotPrice: pool && pool.spotPrice > 0 ? pool.spotPrice : (subnet?.spotPrice ?? 0),
+        outgoingGammaShare,
+        hasEmissionRouting,
+        pool,
+        status,
+      };
+    });
+    const filtered = combined.filter((entry) => {
+      if (gammaTableFilter === "active") return entry.status.status === "active";
+      if (gammaTableFilter === "enabled") return entry.pool?.gammaEnabled === true;
+      if (gammaTableFilter === "whitelisted") return entry.pool?.gammaEmissionWhitelisted === true;
+      if (gammaTableFilter === "routing") return entry.hasEmissionRouting;
+      return true;
+    });
+    return filtered.sort((a, b) => {
+      if (gammaTableSort === "netuid") return a.netuid - b.netuid;
+      if (gammaTableSort === "spent") {
+        return (b.pool?.gammaSpent ?? -1) - (a.pool?.gammaSpent ?? -1)
+          || (b.pool?.gammaMinted ?? -1) - (a.pool?.gammaMinted ?? -1)
+          || a.netuid - b.netuid;
+      }
+      if (gammaTableSort === "outstanding") {
+        return (b.pool?.gammaOutstanding ?? -1) - (a.pool?.gammaOutstanding ?? -1)
+          || (b.pool?.gammaMinted ?? -1) - (a.pool?.gammaMinted ?? -1)
+          || a.netuid - b.netuid;
+      }
+      if (gammaTableSort === "tao-spent") {
+        return (b.pool?.taoSpentOnGamma ?? -1) - (a.pool?.taoSpentOnGamma ?? -1)
+          || (b.pool?.gammaMinted ?? -1) - (a.pool?.gammaMinted ?? -1)
+          || a.netuid - b.netuid;
+      }
+      // Default: minted descending, then outgoing gamma emission share, then netuid
+      return (b.pool?.gammaMinted ?? -1) - (a.pool?.gammaMinted ?? -1)
+        || b.outgoingGammaShare - a.outgoingGammaShare
+        || a.netuid - b.netuid;
+    });
+  }, [allSubnets, gammaRowByNetuid, gammaRows, gammaTableFilter, gammaTableSort, subnetByNetuid]);
 
   const recordApiCalls = useCallback((count: number, atMs = Date.now()) => {
     const cutoff = atMs - TAOSTATS_RATE_LIMIT_WINDOW_MS * 2;
@@ -1964,10 +2073,145 @@ export default function Home() {
     snapshot,
   ]);
 
+  const fetchGammaSubnetsNow = useCallback(async (keyOverride?: string) => {
+    const trimmedKey = (keyOverride ?? apiKey).trim();
+    if (!trimmedKey || gammaInFlightRef.current) return;
+    gammaInFlightRef.current = true;
+    setGammaReadyAtMs(null);
+    setGammaStatus("loading");
+    setGammaError("");
+    const callTime = Date.now();
+    recordApiCalls(1, callTime);
+    try {
+      const response = await fetch("/api/taostats/gamma", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ apiKey: trimmedKey, mode: "subnets" }),
+      });
+      const result = (await response.json()) as GammaSubnetsSnapshot & { error?: string };
+      if (response.status === 429) {
+        const retryAt = Date.now() + TAOSTATS_RATE_LIMIT_WINDOW_MS + 1_000;
+        recordApiCalls(TAOSTATS_FREE_TIER_LIMIT, Date.now());
+        setNowMs(Date.now());
+        setGammaReadyAtMs(retryAt);
+        setGammaStatus("cooldown");
+        setGammaError(result.error ?? "TaoStats rate limit reached (5 req/min). Waiting 60s for the next API window.");
+        return;
+      }
+      if (response.status === 401) {
+        setApiKeyStatus("invalid");
+        setApiKeyMessage(result.error ?? "API key rejected by TaoStats.");
+        setGammaStatus("error");
+        setGammaError(result.error ?? "API key rejected by TaoStats.");
+        return;
+      }
+      if (!response.ok || !Array.isArray(result.subnets)) {
+        throw new Error(result.error ?? "TaoStats returned an invalid Gamma subnets payload.");
+      }
+      setGammaSnapshot(result);
+      setGammaStatus("live");
+      setGammaError("");
+    } catch (error) {
+      setGammaStatus("error");
+      setGammaError(
+        error instanceof Error && error.message
+          ? error.message
+          : "Could not load TaoStats Gamma pool status.",
+      );
+    } finally {
+      gammaInFlightRef.current = false;
+    }
+  }, [apiKey, recordApiCalls]);
+
+  const scheduleGammaSubnetsFetch = useCallback((
+    options?: { bypassCooldown?: boolean; keyOverride?: string },
+  ) => {
+    const trimmedKey = (options?.keyOverride ?? apiKey).trim();
+    if (!trimmedKey) return;
+    if (options?.bypassCooldown) {
+      void fetchGammaSubnetsNow(trimmedKey);
+      return;
+    }
+    const now = Date.now();
+    const cooldownMs = computeRateLimitCooldownMs(apiCallLogRef.current, now, { neededCalls: 1 });
+    if (cooldownMs <= 0) {
+      void fetchGammaSubnetsNow(trimmedKey);
+      return;
+    }
+    setNowMs(now);
+    setGammaReadyAtMs(now + cooldownMs);
+    setGammaStatus("cooldown");
+    setGammaError("");
+  }, [apiKey, fetchGammaSubnetsNow]);
+
+  const ensureGammaLoaded = useCallback(() => {
+    if (!snapshot || !apiKey.trim() || apiKeyStatus === "invalid") return;
+    if (gammaSnapshot) return;
+    if (gammaStatus === "loading") return;
+    if (gammaStatus === "cooldown" && gammaReadyAtMs !== null) return;
+    scheduleGammaSubnetsFetch();
+  }, [apiKey, apiKeyStatus, gammaReadyAtMs, gammaSnapshot, gammaStatus, scheduleGammaSubnetsFetch, snapshot]);
+
+  const fetchGammaDepositsNow = useCallback(async (netuid: number) => {
+    const trimmedKey = apiKey.trim();
+    if (!trimmedKey || gammaDepositsInFlightRef.current === netuid) return;
+    const now = Date.now();
+    const cooldownMs = computeRateLimitCooldownMs(apiCallLogRef.current, now, { neededCalls: 1 });
+    if (cooldownMs > 0) {
+      setGammaDepositsStatus("error");
+      setGammaDepositsError(`TaoStats 5 req/min window is full — wait ${Math.ceil(cooldownMs / 1_000)}s and retry.`);
+      return;
+    }
+    gammaDepositsInFlightRef.current = netuid;
+    setGammaDepositsStatus("loading");
+    setGammaDepositsError("");
+    recordApiCalls(1, now);
+    try {
+      const response = await fetch("/api/taostats/gamma", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ apiKey: trimmedKey, mode: "deposits", netuid }),
+      });
+      const result = (await response.json()) as GammaDepositsSnapshot & { error?: string };
+      if (response.status === 429) {
+        recordApiCalls(TAOSTATS_FREE_TIER_LIMIT, Date.now());
+        setGammaDepositsStatus("error");
+        setGammaDepositsError(result.error ?? "TaoStats rate limit reached (5 req/min). Wait 60s and retry.");
+        return;
+      }
+      if (response.status === 401) {
+        setApiKeyStatus("invalid");
+        setApiKeyMessage(result.error ?? "API key rejected by TaoStats.");
+        setGammaDepositsStatus("error");
+        setGammaDepositsError(result.error ?? "API key rejected by TaoStats.");
+        return;
+      }
+      if (!response.ok || !Array.isArray(result.deposits)) {
+        throw new Error(result.error ?? "TaoStats returned an invalid Gamma deposits payload.");
+      }
+      setGammaDepositsCache((current) => ({ ...current, [netuid]: result }));
+      setGammaDepositsStatus("live");
+      setGammaDepositsError("");
+    } catch (error) {
+      setGammaDepositsStatus("error");
+      setGammaDepositsError(
+        error instanceof Error && error.message
+          ? error.message
+          : "Could not load open Gamma deposits.",
+      );
+    } finally {
+      if (gammaDepositsInFlightRef.current === netuid) {
+        gammaDepositsInFlightRef.current = null;
+      }
+    }
+  }, [apiKey, recordApiCalls]);
+
   const openWorkspaceTab = (tab: WorkspaceTab) => {
     setActiveTab(tab);
     if (tab === "conviction") {
       ensureConvictionForSubnet(selectedNetuid);
+    } else if (tab === "gamma") {
+      ensureGammaLoaded();
     }
   };
 
@@ -2039,6 +2283,13 @@ export default function Home() {
     }
     setSnapshotReadyAtMs(null);
     setConvictionReadyAtMs(null);
+    setGammaReadyAtMs(null);
+    setGammaSnapshot(null);
+    setGammaDepositsCache({});
+    setGammaStatus("idle");
+    setGammaDepositsStatus("idle");
+    setGammaError("");
+    setGammaDepositsError("");
     setApiKeyStatus("loading");
     setApiKeyMessage("");
     const callTime = Date.now();
@@ -2096,12 +2347,27 @@ export default function Home() {
 
   // 500ms ticker active only while a TaoStats rate-limit cooldown is counting down.
   useEffect(() => {
-    if (convictionReadyAtMs === null && snapshotReadyAtMs === null) return;
+    if (convictionReadyAtMs === null && snapshotReadyAtMs === null && gammaReadyAtMs === null) return;
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
     }, 500);
     return () => window.clearInterval(timer);
-  }, [convictionReadyAtMs, snapshotReadyAtMs]);
+  }, [convictionReadyAtMs, gammaReadyAtMs, snapshotReadyAtMs]);
+
+  // Auto-fire queued Gamma subnets call once its 60s cooldown expires.
+  useEffect(() => {
+    if (gammaReadyAtMs === null) return;
+    const delayMs = Math.max(0, gammaReadyAtMs - Date.now());
+    const timer = window.setTimeout(() => {
+      if (!apiKey.trim()) {
+        setGammaReadyAtMs(null);
+        setGammaStatus("idle");
+        return;
+      }
+      void fetchGammaSubnetsNow();
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [apiKey, fetchGammaSubnetsNow, gammaReadyAtMs]);
 
   // Auto-fire Minute-2 conviction call once its 60s cooldown expires.
   useEffect(() => {
@@ -2143,6 +2409,7 @@ export default function Home() {
           <a href="#alpha-surface" onClick={() => setActiveTab("surfaces")}>Alpha cap</a>
           <a href="#root-prop-maturity" onClick={() => setActiveTab("maturity")}>Root prop maturity</a>
           <a href="#conviction-locks" onClick={() => openWorkspaceTab("conviction")}>Conviction locks</a>
+          <a href="#gamma-pool" onClick={() => openWorkspaceTab("gamma")}>Gamma pool</a>
           <a href="#method" onClick={() => setActiveTab("surfaces")}>Method</a>
         </div>
         <div className="nav-meta"><span className={`pulse ${snapshot ? "" : "fallback"}`} /> FINNEY · {snapshot ? "LIVE" : "FALLBACK"}</div>
@@ -2371,7 +2638,7 @@ export default function Home() {
           onKeyDown={(event) => {
             if (event.key === "ArrowRight") {
               event.preventDefault();
-              openWorkspaceTab("surfaces");
+              openWorkspaceTab("gamma");
             } else if (event.key === "ArrowLeft") {
               event.preventDefault();
               openWorkspaceTab("maturity");
@@ -2392,6 +2659,39 @@ export default function Home() {
             )}
           </strong>
           <small>Owner locks · 18% takeover bar · usurper watch</small>
+        </button>
+        <button
+          id="tab-gamma"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "gamma"}
+          aria-controls="panel-gamma"
+          className={`workspace-tab ${activeTab === "gamma" ? "is-active" : ""}`}
+          onClick={() => openWorkspaceTab("gamma")}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowRight") {
+              event.preventDefault();
+              openWorkspaceTab("surfaces");
+            } else if (event.key === "ArrowLeft") {
+              event.preventDefault();
+              openWorkspaceTab("conviction");
+            }
+          }}
+        >
+          <span>04</span>
+          <strong className="workspace-tab-title">
+            Gamma Pool
+            {gammaStatus === "cooldown" && gammaReadyAtMs !== null && (
+              <em className="tab-pill is-cooldown">WAIT {gammaCooldownSeconds}s</em>
+            )}
+            {gammaStatus === "loading" && (
+              <em className="tab-pill is-loading">SYNCING</em>
+            )}
+            {selectedGammaPool && selectedGammaSummary.poolStatus === "active" && (
+              <em className="tab-pill is-gamma">ACTIVE</em>
+            )}
+          </strong>
+          <small>Minted · spent · deposits · emission routing</small>
         </button>
       </div>
 
@@ -2527,7 +2827,7 @@ export default function Home() {
         </section>
       )}
 
-      {activeTab !== "conviction" && (
+      {activeTab !== "conviction" && activeTab !== "gamma" && (
       <section className={`price-scenario ${priceEnabled && validTargetPrice ? "is-active" : ""}`} aria-label="Alpha price scenario">
         <div className="price-scenario-head">
           <label className="price-toggle">
@@ -2831,7 +3131,7 @@ export default function Home() {
       </section>
       )}
 
-      {activeTab !== "conviction" && (
+      {activeTab !== "conviction" && activeTab !== "gamma" && (
       <section className="split-scenario root-prop-scenario" aria-label="Hypothetical root proportion scenario">
         <div className="split-head">
           <label className="price-toggle">
@@ -3478,6 +3778,397 @@ export default function Home() {
               <strong>5 snapshot calls in Minute 1 · conviction in Minute 2</strong>
               <p>
                 Free-tier TaoStats keys allow 5 requests/min. Loading live uses 5/5 slots for the core emissions snapshot, then waits out a 60-second cooldown before automatically pulling <code>/v1/subnets/conviction</code> in Minute 2 (leaving 4 more instant subnet checks that minute).
+              </p>
+            </article>
+          </section>
+        </section>
+      )}
+
+      {activeTab === "gamma" && (
+        <section
+          id="panel-gamma"
+          role="tabpanel"
+          aria-labelledby="tab-gamma"
+          className="conviction-tab-panel gamma-tab-panel"
+        >
+          {(!snapshot || !apiKey.trim()) && (
+            <div className="conviction-banner is-offline" role="status">
+              <div className="conviction-banner-body">
+                <span className="conviction-banner-eyebrow">TAOSTATS API KEY REQUIRED FOR LIVE GAMMA POOL METRICS</span>
+                <strong>Connect a TaoStats API key to load live Gamma pool status across every subnet</strong>
+                <p>
+                  One single <code>/v1/gamma/subnets</code> call loads live minting status, Gamma minted, Gamma spent, open deposits, TAO spent, alpha burned (TAO vs. stake), and destination emission routes for <strong>all subnets at once</strong>. Outgoing Gamma emission splits from the loaded snapshot are already shown below.
+                </p>
+              </div>
+              <button type="button" className="conviction-cta-btn" onClick={openApiKeyDock}>
+                Connect TaoStats API key ↗
+              </button>
+            </div>
+          )}
+
+          {snapshot && apiKey.trim() && gammaStatus === "cooldown" && gammaReadyAtMs !== null && (
+            <div className="conviction-banner is-cooldown" role="status" aria-live="polite">
+              <div className="conviction-banner-body">
+                <span className="conviction-banner-eyebrow">TAOSTATS 5 REQ/MIN RATE-LIMIT WINDOW</span>
+                <strong>Awaiting next TaoStats API window for all-subnet Gamma pools · {gammaCooldownSeconds}s</strong>
+                <p>
+                  A single <code>/v1/gamma/subnets</code> call loads every subnet&apos;s Gamma pool at once and will fire automatically when the cooldown finishes{gammaError ? ` (${gammaError})` : "."}
+                </p>
+                <div className="conviction-cooldown-bar" role="progressbar" aria-valuenow={Math.round(gammaCooldownProgressPct)} aria-valuemin={0} aria-valuemax={100} aria-label="Gamma rate-limit cooldown progress">
+                  <span style={{ width: `${gammaCooldownProgressPct}%` }} />
+                </div>
+              </div>
+              <button
+                type="button"
+                className="conviction-cta-btn is-secondary"
+                onClick={() => scheduleGammaSubnetsFetch({ bypassCooldown: true })}
+              >
+                Fetch now (paid key)
+              </button>
+            </div>
+          )}
+
+          {snapshot && apiKey.trim() && gammaStatus === "loading" && (
+            <div className="conviction-banner is-loading" role="status" aria-live="polite">
+              <div className="conviction-banner-body">
+                <span className="conviction-banner-eyebrow">LIVE TAOSTATS FETCH · 1 CALL FOR ALL SUBNETS</span>
+                <strong>Loading Gamma pool status for all subnets…</strong>
+                <p>Querying <code>/v1/gamma/subnets?limit=200</code>.</p>
+              </div>
+            </div>
+          )}
+
+          {snapshot && apiKey.trim() && gammaStatus === "error" && gammaError && (
+            <div className="conviction-banner is-error" role="alert">
+              <div className="conviction-banner-body">
+                <span className="conviction-banner-eyebrow">GAMMA POOL FETCH FAILED</span>
+                <strong>{gammaError}</strong>
+                <p>Check your TaoStats API key or wait for the 60-second rate-limit window before retrying.</p>
+              </div>
+              <button
+                type="button"
+                className="conviction-cta-btn"
+                onClick={() => scheduleGammaSubnetsFetch()}
+              >
+                Retry Gamma fetch
+              </button>
+            </div>
+          )}
+
+          <div id="gamma-pool" className="conviction-kpi-grid" aria-label={`Gamma pool summary for subnet ${selectedSubnet.netuid}`}>
+            <article>
+              <span>SN{selectedSubnet.netuid} GAMMA POOL STATUS</span>
+              <b className={
+                selectedGammaSummary.poolStatus === "active"
+                  ? "is-pos"
+                  : selectedGammaSummary.poolStatus === "disabled"
+                    ? "is-alert"
+                    : selectedGammaSummary.poolStatus === "enabled-idle"
+                      ? "is-warn"
+                      : ""
+              }>
+                {selectedGammaSummary.poolStatusLabel.toUpperCase()}
+              </b>
+              <small>
+                {selectedGammaPool
+                  ? `${selectedGammaPool.gammaEmissionWhitelisted ? "Whitelisted emission target" : "Not emission-whitelisted"} · ${selectedGammaPool.gammaPrice !== null ? `Gamma oracle ${selectedGammaPool.gammaPrice.toFixed(5)} τ` : "No oracle price"}${selectedGammaSummary.priceSpreadPct !== null ? ` (${selectedGammaSummary.priceSpreadPct >= 0 ? "+" : ""}${(selectedGammaSummary.priceSpreadPct * 100).toFixed(1)}% vs spot)` : ""}`
+                  : "Connect a TaoStats key to query /v1/gamma/subnets"}
+              </small>
+            </article>
+            <article>
+              <span>TOTAL GAMMA MINTED</span>
+              <b>{selectedGammaPool ? compactGamma(selectedGammaPool.gammaMinted) : "—"}</b>
+              <small>
+                {selectedGammaPool
+                  ? `${selectedGammaPool.mintCount.toLocaleString()} mints · ${compactTao(selectedGammaPool.taoSpentOnGamma)} TAO spent · ${compactAlpha(selectedGammaPool.alphaBurnedTotal)} burned (${(selectedGammaSummary.taoSourceBurnShare * 100).toFixed(0)}% TAO / ${(selectedGammaSummary.stakeSourceBurnShare * 100).toFixed(0)}% stake)`
+                  : "All-time USD-valued Gamma minted via alpha burns"}
+              </small>
+            </article>
+            <article>
+              <span>SPENT VS OUTSTANDING</span>
+              <b className={selectedGammaPool && selectedGammaPool.gammaSpent > 0 ? "is-pos" : ""}>
+                {selectedGammaPool ? `${compactGamma(selectedGammaPool.gammaSpent)} spent` : "—"}
+              </b>
+              <small>
+                {selectedGammaPool
+                  ? `${(selectedGammaSummary.utilizationRate * 100).toFixed(1)}% utilized (${selectedGammaPool.spendCount.toLocaleString()} spends) · ${compactGamma(selectedGammaPool.gammaOutstanding)} in ${selectedGammaPool.depositCount.toLocaleString()} open deposits${selectedGammaPool.gammaLooseBalance > 0.01 ? ` · ${compactGamma(selectedGammaPool.gammaLooseBalance)} loose` : ""}`
+                  : "Tracks service consumption vs. unspent deposit balances"}
+              </small>
+            </article>
+            <article>
+              <span>GAMMA EMISSION ROUTING</span>
+              <b className={gammaShare > 0 ? "is-gamma" : ""}>
+                {(gammaShare * 100).toFixed(1)}% outgoing
+              </b>
+              <small>
+                {selectedGammaSummary.outgoingDestinations.length > 0
+                  ? `Routes to ${selectedGammaSummary.outgoingDestinations.map((d) => `SN${d.targetNetuid} (${(d.share * 100).toFixed(1)}%)`).join(", ")}`
+                  : gammaShare > 0
+                    ? `${compactTao(gammaSellTaoPerDay)}/d auto-sold on AMM (${compactUnsignedUsd(gammaSellUsdPerDay)}/d)`
+                    : "0% outgoing Gamma emission configured"}
+                {selectedGammaSummary.incomingSources.length > 0
+                  ? ` · Incoming from ${selectedGammaSummary.incomingSources.map((s) => `SN${s.sourceNetuid} (${(s.share * 100).toFixed(1)}%)`).join(", ")}`
+                  : ""}
+              </small>
+            </article>
+          </div>
+
+          <section className="model-shell conviction-shell gamma-shell" aria-label="Network-wide Gamma pool status across subnets">
+            <div className="model-head">
+              <div>
+                <span className="section-index">04</span>
+                <h2>Subnet Gamma pool status</h2>
+                <p>
+                  {gammaSnapshot
+                    ? `${gammaNetworkTotals.activeCount} active pools · ${gammaNetworkTotals.enabledCount}/${gammaNetworkTotals.subnetCount} enabled · ${gammaNetworkTotals.whitelistedCount} whitelisted · ${compactGamma(gammaNetworkTotals.totalMintedGamma)} minted · ${compactGamma(gammaNetworkTotals.totalSpentGamma)} spent (${(gammaNetworkTotals.utilizationRate * 100).toFixed(1)}%) · ${compactTao(gammaNetworkTotals.totalTaoSpent)} TAO spent`
+                    : `Showing ${allSubnets.length} loaded subnets (outgoing Gamma emission weights from snapshot · connect TaoStats key for live /v1/gamma/subnets pool balances)`}
+                </p>
+              </div>
+              <div className="conviction-head-actions">
+                {snapshot && apiKey.trim() && (
+                  <>
+                    <button
+                      type="button"
+                      className="conviction-refresh-btn"
+                      disabled={gammaStatus === "loading"}
+                      onClick={() => scheduleGammaSubnetsFetch()}
+                    >
+                      {gammaStatus === "loading" ? "Loading…" : gammaSnapshot ? "Refresh all pools ↻" : "Load live Gamma pools ↻"}
+                    </button>
+                    <button
+                      type="button"
+                      className="conviction-refresh-btn is-gamma-btn"
+                      disabled={gammaDepositsStatus === "loading"}
+                      onClick={() => void fetchGammaDepositsNow(selectedSubnet.netuid)}
+                    >
+                      {gammaDepositsStatus === "loading"
+                        ? `Loading SN${selectedSubnet.netuid}…`
+                        : selectedGammaDeposits
+                          ? `Refresh SN${selectedSubnet.netuid} deposits (${selectedGammaDeposits.totalItems})`
+                          : `Inspect SN${selectedSubnet.netuid} open deposits`}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="conviction-toolbar">
+              <div className="conviction-filter-group" role="group" aria-label="Filter Gamma pools">
+                {([
+                  { id: "all", label: `All (${allSubnets.length})` },
+                  { id: "active", label: `Active (${gammaNetworkTotals.activeCount})` },
+                  { id: "enabled", label: `Enabled (${gammaNetworkTotals.enabledCount})` },
+                  { id: "whitelisted", label: `Whitelisted (${gammaNetworkTotals.whitelistedCount})` },
+                  { id: "routing", label: "Emission-routing" },
+                ] as const).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`conviction-filter-btn ${gammaTableFilter === item.id ? "is-active" : ""}`}
+                    aria-pressed={gammaTableFilter === item.id}
+                    onClick={() => setGammaTableFilter(item.id)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              <div className="conviction-filter-group" role="group" aria-label="Sort Gamma pools">
+                {([
+                  { id: "minted", label: "Sort: Minted" },
+                  { id: "spent", label: "Sort: Spent" },
+                  { id: "outstanding", label: "Sort: Outstanding" },
+                  { id: "tao-spent", label: "Sort: TAO Spent" },
+                  { id: "netuid", label: "Sort: NetUID" },
+                ] as const).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`conviction-filter-btn ${gammaTableSort === item.id ? "is-active" : ""}`}
+                    aria-pressed={gammaTableSort === item.id}
+                    onClick={() => setGammaTableSort(item.id)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {gammaDepositsError && (
+              <div className="gamma-inline-alert" role="alert">
+                SN{selectedSubnet.netuid} deposits: {gammaDepositsError}
+              </div>
+            )}
+
+            {selectedGammaDeposits && (
+              <div className="gamma-deposits-drawer" aria-label={`Open Gamma deposits on SN${selectedSubnet.netuid}`}>
+                <div className="gamma-deposits-head">
+                  <strong>
+                    SN{selectedSubnet.netuid} · {selectedSubnet.name} OPEN GAMMA DEPOSITS ({selectedGammaDeposits.deposits.length} of {selectedGammaDeposits.totalItems})
+                  </strong>
+                  <small>
+                    {selectedGammaDeposits.blockNumber > 0 ? `Block #${selectedGammaDeposits.blockNumber.toLocaleString()} · ` : ""}
+                    Ordered by largest current Gamma balance
+                  </small>
+                </div>
+                {selectedGammaDeposits.deposits.length === 0 ? (
+                  <p className="gamma-deposits-empty">No open Gamma deposits found on SN{selectedSubnet.netuid}.</p>
+                ) : (
+                  <div className="conviction-table-wrap">
+                    <table className="conv-subtable">
+                      <thead>
+                        <tr>
+                          <th>#</th>
+                          <th>Coldkey</th>
+                          <th>Deposit Hotkey</th>
+                          <th>Balance</th>
+                          <th>Spendable Now</th>
+                          <th>Daily Cap</th>
+                          <th>Latest Event</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {selectedGammaDeposits.deposits.slice(0, 25).map((dep, idx) => (
+                          <tr key={`${dep.coldkey}-${dep.hotkey}-${idx}`}>
+                            <td>{idx + 1}</td>
+                            <td>
+                              <div className="conv-key-cell">
+                                <code title={dep.coldkey}>{shortAddress(dep.coldkey)}</code>
+                                <button type="button" className="copy-key-btn is-dark" onClick={() => copyAddress(dep.coldkey)}>
+                                  {copiedAddress === dep.coldkey ? "✓" : "Copy"}
+                                </button>
+                              </div>
+                            </td>
+                            <td>
+                              <div className="conv-key-cell">
+                                <code title={dep.hotkey}>{shortAddress(dep.hotkey)}</code>
+                                <button type="button" className="copy-key-btn is-dark" onClick={() => copyAddress(dep.hotkey)}>
+                                  {copiedAddress === dep.hotkey ? "✓" : "Copy"}
+                                </button>
+                              </div>
+                            </td>
+                            <td><strong>{compactGamma(dep.balanceGamma)}</strong></td>
+                            <td>{compactGamma(dep.spendableNowGamma)}</td>
+                            <td>{dep.dailySpendCapGamma !== null ? `${compactGamma(dep.dailySpendCapGamma)}/d` : "No cap"}</td>
+                            <td>{dep.latestEvents.length > 0 ? dep.latestEvents.join(", ") : "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="conviction-body">
+              {gammaLeaderboardEntries.length === 0 ? (
+                <div className="conviction-empty">
+                  <strong>No subnets match this Gamma filter</strong>
+                  <p>
+                    {gammaSnapshot
+                      ? "Switch back to All subnets to inspect every pool."
+                      : "Connect a TaoStats API key and load live Gamma pools to filter by active mints, enabled status, or whitelist."}
+                  </p>
+                </div>
+              ) : (
+                <div className="conviction-table-wrap">
+                  <table className="conviction-table">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>Subnet</th>
+                        <th>Pool Status</th>
+                        <th>Gamma vs Spot</th>
+                        <th>Minted</th>
+                        <th>Spent / Util</th>
+                        <th>Outstanding</th>
+                        <th>TAO Spent / α Burned</th>
+                        <th>Emission γ</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {gammaLeaderboardEntries.map((entry, idx) => {
+                        const isSelected = entry.netuid === selectedSubnet.netuid;
+                        const pool = entry.pool;
+                        const utilPct = pool && pool.gammaMinted > 0
+                          ? Math.min(100, (pool.gammaSpent / pool.gammaMinted) * 100)
+                          : 0;
+                        return (
+                          <tr
+                            key={entry.netuid}
+                            className={`conviction-row gamma-pool-row ${isSelected ? "is-selected-gamma" : ""}`}
+                            onClick={() => selectSubnet(entry.netuid)}
+                          >
+                            <td className="conv-rank">#{idx + 1}</td>
+                            <td>
+                              <strong>SN{entry.netuid} · {entry.name}</strong>
+                              <em>{isSelected ? "Selected subnet" : "Click to inspect"}</em>
+                            </td>
+                            <td>
+                              <span className={`gamma-status-pill is-${entry.status.status}`}>
+                                {entry.status.label}
+                              </span>
+                              {pool?.gammaEmissionWhitelisted && (
+                                <span className="conv-subtag">Whitelisted target</span>
+                              )}
+                            </td>
+                            <td>
+                              <strong>{pool?.gammaPrice !== null && pool?.gammaPrice !== undefined ? `${pool.gammaPrice.toFixed(5)} τ` : "—"}</strong>
+                              <em>Spot {entry.spotPrice.toFixed(5)} τ</em>
+                            </td>
+                            <td>
+                              <strong>{pool ? compactGamma(pool.gammaMinted) : "—"}</strong>
+                              <em>{pool ? `${pool.mintCount.toLocaleString()} mints` : "Live feed needed"}</em>
+                            </td>
+                            <td>
+                              <strong>{pool ? compactGamma(pool.gammaSpent) : "—"}</strong>
+                              <em>{pool ? `${utilPct.toFixed(1)}% · ${pool.spendCount.toLocaleString()} spends` : "—"}</em>
+                            </td>
+                            <td>
+                              <strong>{pool ? compactGamma(pool.gammaOutstanding) : "—"}</strong>
+                              <em>{pool ? `${pool.depositCount.toLocaleString()} deposits${pool.gammaLooseBalance > 0.01 ? ` + ${compactGamma(pool.gammaLooseBalance)} loose` : ""}` : "—"}</em>
+                            </td>
+                            <td>
+                              <strong>{pool ? compactTao(pool.taoSpentOnGamma) : "—"}</strong>
+                              <em>{pool ? `${compactAlpha(pool.alphaBurnedTotal)} burned` : "—"}</em>
+                            </td>
+                            <td>
+                              <strong>{entry.outgoingGammaShare > 0.0005 ? `${(entry.outgoingGammaShare * 100).toFixed(1)}%` : "0%"}</strong>
+                              <em>
+                                {pool && pool.emissionDestinations.length > 0
+                                  ? pool.emissionDestinations.map((d) => `→SN${d.targetNetuid} ${(d.share * 100).toFixed(0)}%`).join(", ")
+                                  : entry.outgoingGammaShare > 0.0005 ? "Auto-sold at epoch" : "None"}
+                              </em>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </section>
+
+          <section className="conviction-rules-card" aria-label="How Bittensor Gamma pools and minting work">
+            <article>
+              <span>01 · MINT WITH FRESH TAO</span>
+              <strong>100% immediate V509/V600 flow credit</strong>
+              <p>
+                <code>btcli tx mint-gamma --netuid {selectedSubnet.netuid} --hotkey &lt;hk&gt; --amount-tao &lt;tao&gt;</code> buys and burns SN{selectedSubnet.netuid} alpha at <code>min(gamma_price, spot)</code>, crediting $1 = 1 Gamma and earning immediate flow credit.
+              </p>
+            </article>
+            <article>
+              <span>02 · BURN EXISTING STAKE</span>
+              <strong>Releases pending flow credit without double-counting</strong>
+              <p>
+                <code>btcli tx mint-gamma-with-stake --netuid {selectedSubnet.netuid} --hotkey &lt;hk&gt; --origin-hotkey &lt;val&gt; --amount-alpha &lt;amt&gt;</code> burns staked alpha permanently into non-refundable service credits.
+              </p>
+            </article>
+            <article>
+              <span>03 · SPEND &amp; UTILIZATION</span>
+              <strong>Real revenue vs. idle deposit balances</strong>
+              <p>
+                Deposits are spent fee-free by the deposit hotkey via <code>btcli tx spend-gamma</code>, destroying spent Gamma. High <strong>Spent / Minted</strong> utilization distinguishes real service demand from parked balances.
               </p>
             </article>
           </section>

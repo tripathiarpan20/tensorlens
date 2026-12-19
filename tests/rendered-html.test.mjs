@@ -40,6 +40,8 @@ test("server-renders the Tensor Lens emissions dashboard", async () => {
   assert.match(html, /Net chain-buy pressure/);
   assert.match(html, /id="tab-conviction"/);
   assert.match(html, /Conviction Locks/);
+  assert.match(html, /id="tab-gamma"/);
+  assert.match(html, /Gamma Pool/);
   assert.match(html, /18% takeover bar/);
   assert.match(html, /isometric height mesh/i);
   assert.match(html, /SHIFT \+ DRAG.*MOVE/i);
@@ -135,6 +137,8 @@ test("ships finished metadata, data, and social preview", async () => {
   assert.match(page, /calculateTaoShare/);
   assert.match(page, /\/api\/taostats\/snapshot/);
   assert.match(page, /\/api\/taostats\/conviction/);
+  assert.match(page, /\/api\/taostats\/gamma/);
+  assert.match(page, /Subnet Gamma pool status/);
   assert.match(layout, /openGraph/);
   assert.match(layout, /twitter/);
   assert.doesNotMatch(packageJson, /react-loading-skeleton/);
