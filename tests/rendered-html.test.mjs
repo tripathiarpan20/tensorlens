@@ -99,8 +99,10 @@ test("server-renders the Tensor Lens emissions dashboard", async () => {
   assert.match(html, /SN<!-- -->3<!-- --> · <!-- -->Teutonic.*· γ 10%/);
   assert.match(html, /Sort: α Price Rank/);
   assert.match(html, /Sort: Emission Rank/);
+  assert.match(html, /Sort: Net Profit Rank/);
   assert.match(html, /#1 by α price/);
   assert.match(html, /#[0-9]+ by emission/);
+  assert.match(html, /#[0-9]+ by net profit/);
   assert.match(html, /Emission rank #[0-9]+/);
   assert.match(html, /owner emission allocation and validator emission allocation/i);
   assert.match(html, /TaoStats|TAOSTATS CONNECTION/);
@@ -132,6 +134,7 @@ test("ships finished metadata, data, and social preview", async () => {
   assert.match(page, /target-alpha-rank/);
   assert.match(page, /deriveTargetPriceForAlphaRank/);
   assert.match(page, /deriveEmissionRanks/);
+  assert.match(page, /deriveNetProfitRanks/);
   assert.match(page, /calculateTaoShare/);
   assert.match(page, /\/api\/taostats\/snapshot/);
   assert.match(page, /\/api\/taostats\/conviction/);

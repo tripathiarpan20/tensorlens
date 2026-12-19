@@ -979,6 +979,13 @@ export type SubnetEmissionRankEntry = {
   share: number;
 };
 
+export type SubnetNetProfitRankEntry = {
+  rank: number;
+  netBuyTaoPerDay: number;
+  chainBuyTaoPerDay: number;
+  sellTaoPerDay: number;
+};
+
 export function deriveEmissionRanks(
   subnets: SubnetPoint[],
   gateBar: number,
@@ -999,6 +1006,83 @@ export function deriveEmissionRanks(
   const ranks = new Map<number, SubnetEmissionRankEntry>();
   ranked.forEach((item, index) => {
     ranks.set(item.subnet.netuid, { rank: index + 1, share: item.emissionShare });
+  });
+  return ranks;
+}
+
+export function deriveNetProfitRanks(
+  subnets: ModeledSubnetPoint[],
+  gateBar: number,
+  gateExponent: number,
+  flowOptions?: FlowGateOptions,
+  selectedNetuid = -1,
+  options?: {
+    blockEmissionTao?: number;
+    blocksPerDay?: number;
+    selectedOverrides?: {
+      spotPrice?: number;
+      rootProportion?: number;
+      totalAlpha?: number;
+      minerShare?: number;
+      minerBurn?: number;
+      gammaShare?: number;
+      taoShareOverride?: number | null;
+    };
+  },
+): Map<number, SubnetNetProfitRankEntry> {
+  const blockEmissionTao = options?.blockEmissionTao ?? 0.5;
+  const blocksPerDay = options?.blocksPerDay ?? 7200;
+  const overrides = options?.selectedOverrides;
+  const evaluated = evaluateEmissionPipeline(
+    subnets,
+    gateBar,
+    gateExponent,
+    selectedNetuid,
+    flowOptions,
+  );
+  const ranked = evaluated.items
+    .filter((item) => item.subnet.emissionEnabled && Number.isFinite(item.subnet.spotPrice) && item.subnet.spotPrice > 0)
+    .map((item) => {
+      const isSelected = item.subnet.netuid === selectedNetuid && Boolean(overrides);
+      const spotPrice = isSelected && typeof overrides?.spotPrice === "number" ? overrides.spotPrice : item.subnet.spotPrice;
+      const rootProportion = isSelected && typeof overrides?.rootProportion === "number" ? overrides.rootProportion : item.subnet.rootProportion;
+      const totalAlpha = isSelected && typeof overrides?.totalAlpha === "number" ? overrides.totalAlpha : item.subnet.totalAlpha;
+      const minerShare = resolveMinerShare(
+        isSelected && typeof overrides?.minerShare === "number" ? overrides.minerShare : item.subnet.minerShare,
+        MINER_FRACTION,
+      );
+      const minerBurn = isSelected && typeof overrides?.minerBurn === "number" ? overrides.minerBurn : item.subnet.minerBurned;
+      const gammaShare = resolveGammaShare(
+        isSelected && typeof overrides?.gammaShare === "number" ? overrides.gammaShare : item.subnet.gammaShare,
+        0,
+      );
+      const share = isSelected && typeof overrides?.taoShareOverride === "number" && Number.isFinite(overrides.taoShareOverride)
+        ? clamp(overrides.taoShareOverride, 0, 1)
+        : item.emissionShare;
+      const taoPerBlock = share * blockEmissionTao;
+      const alphaRate = alphaEmissionRate(totalAlpha);
+      const routing = calculateEmissionRouting(taoPerBlock, spotPrice, rootProportion, alphaRate);
+      const minerLiq = calculateMinerLiquidation(alphaRate, minerShare, minerBurn, spotPrice);
+      const gammaSell = calculateGammaEmissionSell(alphaRate, gammaShare, spotPrice);
+      const chainBuyTaoPerDay = routing.chainBuyTao * blocksPerDay;
+      const sellTaoPerDay = (minerLiq.minerTao + gammaSell.gammaTao) * blocksPerDay;
+      return {
+        netuid: item.subnet.netuid,
+        netBuyTaoPerDay: chainBuyTaoPerDay - sellTaoPerDay,
+        chainBuyTaoPerDay,
+        sellTaoPerDay,
+      };
+    })
+    .sort((a, b) => b.netBuyTaoPerDay - a.netBuyTaoPerDay || a.netuid - b.netuid);
+
+  const ranks = new Map<number, SubnetNetProfitRankEntry>();
+  ranked.forEach((entry, index) => {
+    ranks.set(entry.netuid, {
+      rank: index + 1,
+      netBuyTaoPerDay: entry.netBuyTaoPerDay,
+      chainBuyTaoPerDay: entry.chainBuyTaoPerDay,
+      sellTaoPerDay: entry.sellTaoPerDay,
+    });
   });
   return ranks;
 }

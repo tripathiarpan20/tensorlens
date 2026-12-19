@@ -43,6 +43,7 @@ import {
   deriveAlphaPriceRanks,
   deriveEmissionRanks,
   deriveMatureRootProportion,
+  deriveNetProfitRanks,
   deriveNetworkRootStakeWeight,
   deriveRankGateBar,
   deriveSubnetPoolAlpha,
@@ -1216,7 +1217,7 @@ export default function Home() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("surfaces");
   const [selectedNetuid, setSelectedNetuid] = useState(51);
   const [subnetFilter, setSubnetFilter] = useState<"all" | "enabled" | "disabled">("all");
-  const [subnetSort, setSubnetSort] = useState<"netuid" | "price-rank" | "emission-rank">("netuid");
+  const [subnetSort, setSubnetSort] = useState<"netuid" | "price-rank" | "emission-rank" | "net-profit-rank">("netuid");
   const [simulateEnabled, setSimulateEnabled] = useState(false);
   const [snapshot, setSnapshot] = useState<LiveSnapshot | null>(null);
   const [gateRank, setGateRank] = useState(FALLBACK_GATE_RANK);
@@ -1282,20 +1283,33 @@ export default function Home() {
     () => deriveEmissionRanks(modelSubnets, gateBar, gateExponent, networkFlowGateOptions),
     [gateBar, gateExponent, modelSubnets, networkFlowGateOptions],
   );
+  const netProfitRanks = useMemo(
+    () => deriveNetProfitRanks(modelSubnets, gateBar, gateExponent, networkFlowGateOptions, -1, {
+      blockEmissionTao: BLOCK_EMISSION_TAO,
+      blocksPerDay: BLOCKS_PER_DAY,
+    }),
+    [gateBar, gateExponent, modelSubnets, networkFlowGateOptions],
+  );
   const sortedEnabledSubnets = useMemo(
-    () => subnetSort === "emission-rank"
+    () => subnetSort === "net-profit-rank"
       ? [...enabledSubnets].sort(
-        (a, b) => (emissionRanks.get(a.netuid)?.rank ?? Infinity) - (emissionRanks.get(b.netuid)?.rank ?? Infinity)
-          || (alphaPriceRanks.get(a.netuid) ?? Infinity) - (alphaPriceRanks.get(b.netuid) ?? Infinity)
+        (a, b) => (netProfitRanks.get(a.netuid)?.rank ?? Infinity) - (netProfitRanks.get(b.netuid)?.rank ?? Infinity)
+          || (emissionRanks.get(a.netuid)?.rank ?? Infinity) - (emissionRanks.get(b.netuid)?.rank ?? Infinity)
           || a.netuid - b.netuid,
       )
-      : subnetSort === "price-rank"
-        ? [...enabledSubnets].sort((a, b) => (alphaPriceRanks.get(a.netuid) ?? Infinity) - (alphaPriceRanks.get(b.netuid) ?? Infinity) || a.netuid - b.netuid)
-        : enabledSubnets,
-    [alphaPriceRanks, emissionRanks, enabledSubnets, subnetSort],
+      : subnetSort === "emission-rank"
+        ? [...enabledSubnets].sort(
+          (a, b) => (emissionRanks.get(a.netuid)?.rank ?? Infinity) - (emissionRanks.get(b.netuid)?.rank ?? Infinity)
+            || (alphaPriceRanks.get(a.netuid) ?? Infinity) - (alphaPriceRanks.get(b.netuid) ?? Infinity)
+            || a.netuid - b.netuid,
+        )
+        : subnetSort === "price-rank"
+          ? [...enabledSubnets].sort((a, b) => (alphaPriceRanks.get(a.netuid) ?? Infinity) - (alphaPriceRanks.get(b.netuid) ?? Infinity) || a.netuid - b.netuid)
+          : enabledSubnets,
+    [alphaPriceRanks, emissionRanks, enabledSubnets, netProfitRanks, subnetSort],
   );
   const sortedDisabledSubnets = useMemo(
-    () => subnetSort === "price-rank" || subnetSort === "emission-rank"
+    () => subnetSort === "price-rank" || subnetSort === "emission-rank" || subnetSort === "net-profit-rank"
       ? [...disabledSubnets].sort((a, b) => (alphaPriceRanks.get(a.netuid) ?? Infinity) - (alphaPriceRanks.get(b.netuid) ?? Infinity) || a.netuid - b.netuid)
       : disabledSubnets,
     [alphaPriceRanks, disabledSubnets, subnetSort],
@@ -1595,6 +1609,47 @@ export default function Home() {
   const alphaRate = alphaEmissionRate(selectedSubnet.totalAlpha);
   const minerShare = resolveMinerShare(selectedSubnet.minerShare, MINER_FRACTION);
   const gammaShare = resolveGammaShare(selectedSubnet.gammaShare, 0);
+  const referenceNetProfitRank = netProfitRanks.get(referenceSubnet.netuid)?.rank;
+  const scenarioNetProfitRanks = useMemo(
+    () => deriveNetProfitRanks(
+      scenarioSubnets,
+      gateBar,
+      gateExponent,
+      flowGateOptions,
+      referenceSubnet.netuid,
+      {
+        blockEmissionTao: BLOCK_EMISSION_TAO,
+        blocksPerDay: BLOCKS_PER_DAY,
+        selectedOverrides: {
+          spotPrice: selectedSubnet.spotPrice,
+          rootProportion: selectedSubnet.rootProportion,
+          totalAlpha: selectedSubnet.totalAlpha,
+          minerShare,
+          minerBurn: burn,
+          gammaShare,
+          taoShareOverride: hasTaoShareOverride ? taoShare : null,
+        },
+      },
+    ),
+    [
+      burn,
+      flowGateOptions,
+      gammaShare,
+      gateBar,
+      gateExponent,
+      hasTaoShareOverride,
+      minerShare,
+      referenceSubnet.netuid,
+      scenarioSubnets,
+      selectedSubnet.rootProportion,
+      selectedSubnet.spotPrice,
+      selectedSubnet.totalAlpha,
+      taoShare,
+    ],
+  );
+  const modeledNetProfitRank = emissionsCurrentlyOff
+    ? undefined
+    : scenarioNetProfitRanks.get(referenceSubnet.netuid)?.rank;
   const taoPerBlock = taoShare * BLOCK_EMISSION_TAO;
   const minerLiquidation = calculateMinerLiquidation(
     alphaRate,
@@ -2215,6 +2270,14 @@ export default function Home() {
             >
               Sort: Emission Rank
             </button>
+            <button
+              type="button"
+              className={`subnet-filter-btn ${subnetSort === "net-profit-rank" ? "is-active" : ""}`}
+              aria-pressed={subnetSort === "net-profit-rank"}
+              onClick={() => setSubnetSort("net-profit-rank")}
+            >
+              Sort: Net Profit Rank
+            </button>
           </div>
         </div>
         <label>
@@ -2227,12 +2290,15 @@ export default function Home() {
                     {sortedEnabledSubnets.map((subnet) => {
                       const priceRank = alphaPriceRanks.get(subnet.netuid);
                       const emEntry = emissionRanks.get(subnet.netuid);
+                      const npEntry = netProfitRanks.get(subnet.netuid);
                       const gammaTag = formatGammaOptionTag(subnet.gammaShare);
                       return (
                         <option value={subnet.netuid} key={subnet.netuid}>
-                          {subnetSort === "emission-rank"
-                            ? <>SN{subnet.netuid} · {subnet.name}{emEntry !== undefined ? ` · #${emEntry.rank} em (${(emEntry.share * 100).toFixed(2)}%)` : ""}{priceRank !== undefined ? ` · #${priceRank} α (${subnet.spotPrice.toFixed(4)} τ)` : ""}{gammaTag}</>
-                            : <>SN{subnet.netuid} · {subnet.name}{priceRank !== undefined ? ` · #${priceRank} (${subnet.spotPrice.toFixed(4)} τ)` : ""}{emEntry !== undefined ? ` · #${emEntry.rank} em (${(emEntry.share * 100).toFixed(2)}%)` : ""}{gammaTag}</>}
+                          {subnetSort === "net-profit-rank"
+                            ? <>SN{subnet.netuid} · {subnet.name}{npEntry !== undefined ? ` · #${npEntry.rank} net (${compactSignedTao(npEntry.netBuyTaoPerDay)}/d)` : ""}{emEntry !== undefined ? ` · #${emEntry.rank} em (${(emEntry.share * 100).toFixed(2)}%)` : ""}{priceRank !== undefined ? ` · #${priceRank} α` : ""}{gammaTag}</>
+                            : subnetSort === "emission-rank"
+                              ? <>SN{subnet.netuid} · {subnet.name}{emEntry !== undefined ? ` · #${emEntry.rank} em (${(emEntry.share * 100).toFixed(2)}%)` : ""}{npEntry !== undefined ? ` · #${npEntry.rank} net (${compactSignedTao(npEntry.netBuyTaoPerDay)}/d)` : ""}{priceRank !== undefined ? ` · #${priceRank} α (${subnet.spotPrice.toFixed(4)} τ)` : ""}{gammaTag}</>
+                              : <>SN{subnet.netuid} · {subnet.name}{priceRank !== undefined ? ` · #${priceRank} (${subnet.spotPrice.toFixed(4)} τ)` : ""}{emEntry !== undefined ? ` · #${emEntry.rank} em (${(emEntry.share * 100).toFixed(2)}%)` : ""}{npEntry !== undefined ? ` · #${npEntry.rank} net` : ""}{gammaTag}</>}
                         </option>
                       );
                     })}
@@ -2241,12 +2307,15 @@ export default function Home() {
                 : sortedEnabledSubnets.map((subnet) => {
                   const priceRank = alphaPriceRanks.get(subnet.netuid);
                   const emEntry = emissionRanks.get(subnet.netuid);
+                  const npEntry = netProfitRanks.get(subnet.netuid);
                   const gammaTag = formatGammaOptionTag(subnet.gammaShare);
                   return (
                     <option value={subnet.netuid} key={subnet.netuid}>
-                      {subnetSort === "emission-rank"
-                        ? <>SN{subnet.netuid} · {subnet.name}{emEntry !== undefined ? ` · #${emEntry.rank} em (${(emEntry.share * 100).toFixed(2)}%)` : ""}{priceRank !== undefined ? ` · #${priceRank} α (${subnet.spotPrice.toFixed(4)} τ)` : ""}{gammaTag}</>
-                        : <>SN{subnet.netuid} · {subnet.name}{priceRank !== undefined ? ` · #${priceRank} (${subnet.spotPrice.toFixed(4)} τ)` : ""}{emEntry !== undefined ? ` · #${emEntry.rank} em (${(emEntry.share * 100).toFixed(2)}%)` : ""}{gammaTag}</>}
+                      {subnetSort === "net-profit-rank"
+                        ? <>SN{subnet.netuid} · {subnet.name}{npEntry !== undefined ? ` · #${npEntry.rank} net (${compactSignedTao(npEntry.netBuyTaoPerDay)}/d)` : ""}{emEntry !== undefined ? ` · #${emEntry.rank} em (${(emEntry.share * 100).toFixed(2)}%)` : ""}{priceRank !== undefined ? ` · #${priceRank} α` : ""}{gammaTag}</>
+                        : subnetSort === "emission-rank"
+                          ? <>SN{subnet.netuid} · {subnet.name}{emEntry !== undefined ? ` · #${emEntry.rank} em (${(emEntry.share * 100).toFixed(2)}%)` : ""}{npEntry !== undefined ? ` · #${npEntry.rank} net (${compactSignedTao(npEntry.netBuyTaoPerDay)}/d)` : ""}{priceRank !== undefined ? ` · #${priceRank} α (${subnet.spotPrice.toFixed(4)} τ)` : ""}{gammaTag}</>
+                          : <>SN{subnet.netuid} · {subnet.name}{priceRank !== undefined ? ` · #${priceRank} (${subnet.spotPrice.toFixed(4)} τ)` : ""}{emEntry !== undefined ? ` · #${emEntry.rank} em (${(emEntry.share * 100).toFixed(2)}%)` : ""}{npEntry !== undefined ? ` · #${npEntry.rank} net` : ""}{gammaTag}</>}
                     </option>
                   );
                 })
@@ -2289,6 +2358,11 @@ export default function Home() {
               ? referenceEmissionRank !== undefined && modeledEmissionRank !== referenceEmissionRank
                 ? ` · #${modeledEmissionRank} by emission (ref #${referenceEmissionRank})`
                 : ` · #${modeledEmissionRank} by emission`
+              : ""}
+            {modeledNetProfitRank !== undefined
+              ? referenceNetProfitRank !== undefined && modeledNetProfitRank !== referenceNetProfitRank
+                ? ` · #${modeledNetProfitRank} by net profit (ref #${referenceNetProfitRank})`
+                : ` · #${modeledNetProfitRank} by net profit`
               : ""}
             {isSelectedDisabled ? ` · ${slotMaturity.statusLabel}` : ""}
           </small>
@@ -4561,7 +4635,7 @@ export default function Home() {
               </div>
               <small>{gammaShare > 0
                 ? `Gross chain buys − miner sell − Gamma auto-sell (${compactTao(gammaSellTaoPerDay)}/d) · ${compactSignedFixedTao(netBuyTaoPerBlock)} / block`
-                : `Gross chain buys − 100% miner liquidation · ${compactSignedFixedTao(netBuyTaoPerBlock)} / block`}</small>
+                : `Gross chain buys − 100% miner liquidation · ${compactSignedFixedTao(netBuyTaoPerBlock)} / block`}{modeledNetProfitRank !== undefined ? ` · #${modeledNetProfitRank} by net profit` : ""}</small>
             </div>
             <div
               className="routing-meter"

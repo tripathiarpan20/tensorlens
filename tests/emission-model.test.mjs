@@ -30,6 +30,7 @@ import {
   deriveAlphaPriceRanks,
   deriveEmissionRanks,
   deriveMatureRootProportion,
+  deriveNetProfitRanks,
   deriveNetworkRootStakeWeight,
   deriveRankGateBar,
   deriveSubnetPoolAlpha,
@@ -1222,4 +1223,45 @@ test("deriveEmissionRanks orders enabled subnets by modeled emission share and r
     selectedFlowRankOverride: 1,
   }, 51);
   assert.equal(boostedRanks.get(51)?.rank, 1);
+});
+
+test("deriveNetProfitRanks ranks enabled subnets by daily net chain-buy pressure and reacts to burn/split overrides", () => {
+  // Two subnets with identical EMA price & emission share, but SN2 burns 100% of miner emission
+  // while SN1 has 0% burn and 10% outgoing Gamma sell -> SN2 ranks #1 by net profit.
+  const synthetic = [
+    { ...point(1, 0.05, 0), spotPrice: 0.05, rootProportion: 0.13, minerShare: 0.41, gammaShare: 0.10 },
+    { ...point(2, 0.05, 1), spotPrice: 0.05, rootProportion: 0.13, minerShare: 0.41, gammaShare: 0 },
+    { ...point(3, 0.10, 1), spotPrice: 0.10, emissionEnabled: false },
+  ];
+  const bar = deriveRankGateBar(synthetic, 2);
+  const ranks = deriveNetProfitRanks(synthetic, bar, 3);
+  assert.equal(ranks.get(2)?.rank, 1);
+  assert.equal(ranks.get(1)?.rank, 2);
+  assert.equal(ranks.has(3), false);
+  assert.ok((ranks.get(2)?.netBuyTaoPerDay ?? 0) > (ranks.get(1)?.netBuyTaoPerDay ?? 0));
+
+  // Bundled Finney subnets under V509/V600 Flow Gate: net profit rank is strictly monotonic in netBuyTaoPerDay,
+  // and raising SN51's miner burn to 100% moves SN51 up the net profit leaderboard.
+  const flowOpts = {
+    priceGateEnabled: true,
+    flowGateEnabled: true,
+    flowGateMidpoint: 48,
+    flowGateTemperature: 50,
+    maturityLambda: 1,
+    flowRankMode: "v600-sqrt-pool",
+  };
+  const maturedBar = deriveRankGateBar(SUBNETS, 48, 1);
+  const finneyRanks = deriveNetProfitRanks(SUBNETS, maturedBar, 3, flowOpts);
+  const ordered = [...finneyRanks.values()].sort((a, b) => a.rank - b.rank);
+  assert.ok(ordered.length > 50);
+  for (let i = 1; i < ordered.length; i++) {
+    assert.ok(ordered[i - 1].netBuyTaoPerDay >= ordered[i].netBuyTaoPerDay - 1e-12);
+  }
+  const sn51Base = finneyRanks.get(51);
+  const sn51FullBurn = deriveNetProfitRanks(SUBNETS, maturedBar, 3, flowOpts, 51, {
+    selectedOverrides: { minerBurn: 1 },
+  }).get(51);
+  assert.ok(sn51Base && sn51FullBurn);
+  assert.ok(sn51FullBurn.netBuyTaoPerDay > sn51Base.netBuyTaoPerDay);
+  assert.ok(sn51FullBurn.rank < sn51Base.rank);
 });
