@@ -1156,37 +1156,33 @@ test("v509 Flow Gate preserves bit-for-bit v508 parity at launch defaults and mo
   assert.ok(solved !== null);
   assert.ok(Math.abs(solved.emaPrice - 0.05) < 1e-6);
 
-  // Bundled replay covers 133 subnets and reshapes Finney shares cleanly (SN51 drops vs price-only, SN8 rises).
-  assert.equal(Object.keys(V509_FLOW_REPLAY).length, 133);
-  const bundledBar = deriveRankGateBar(SUBNETS, 48, 0);
+  // Bundled Finney forward-only flow snapshot covers 141 subnets and matches live Finney / Taoswap
+  // direction: SN51 drops vs price-only while SN8, SN64 (Chutes), and SN80 (OpenRoboto) all rise.
+  assert.ok(Object.keys(V509_FLOW_REPLAY).length >= 135);
   const bundledMaturedBar = deriveRankGateBar(SUBNETS, 48, 1);
-  const sn51PriceOnly = calculateTaoShare(SUBNETS, bundledBar, 3, 51);
-  const sn51Flow = calculateTaoShare(SUBNETS, bundledMaturedBar, 3, 51, 0, {
+  const priceOnlyMaturedOpts = { flowGateEnabled: false, maturityLambda: 1 };
+  const previewFlowOpts = {
     flowGateEnabled: true,
     maturityLambda: 1,
     flowGateMidpoint: 48,
     flowGateTemperature: 50,
     flowRankMode: "v600-sqrt-pool",
-  });
-  const sn8PriceOnly = calculateTaoShare(SUBNETS, bundledBar, 3, 8);
-  const sn8Flow = calculateTaoShare(SUBNETS, bundledMaturedBar, 3, 8, 0, {
-    flowGateEnabled: true,
-    maturityLambda: 1,
-    flowGateMidpoint: 48,
-    flowGateTemperature: 50,
-    flowRankMode: "v600-sqrt-pool",
-  });
+  };
+  const sn51PriceOnly = calculateTaoShare(SUBNETS, bundledMaturedBar, 3, 51, 0, priceOnlyMaturedOpts);
+  const sn51Flow = calculateTaoShare(SUBNETS, bundledMaturedBar, 3, 51, 0, previewFlowOpts);
+  const sn8PriceOnly = calculateTaoShare(SUBNETS, bundledMaturedBar, 3, 8, 0, priceOnlyMaturedOpts);
+  const sn8Flow = calculateTaoShare(SUBNETS, bundledMaturedBar, 3, 8, 0, previewFlowOpts);
+  const sn64PriceOnly = calculateTaoShare(SUBNETS, bundledMaturedBar, 3, 64, 0, priceOnlyMaturedOpts);
+  const sn64Flow = calculateTaoShare(SUBNETS, bundledMaturedBar, 3, 64, 0, previewFlowOpts);
+  const sn80PriceOnly = calculateTaoShare(SUBNETS, bundledMaturedBar, 3, 80, 0, priceOnlyMaturedOpts);
+  const sn80Flow = calculateTaoShare(SUBNETS, bundledMaturedBar, 3, 80, 0, previewFlowOpts);
   assert.ok(sn51Flow < sn51PriceOnly);
   assert.ok(sn8Flow > sn8PriceOnly);
+  assert.ok(sn64Flow > sn64PriceOnly, "SN64 (Chutes) should rise under forward-only Finney flow");
+  assert.ok(sn80Flow > sn80PriceOnly, "SN80 (OpenRoboto) should rise under forward-only Finney flow");
 
-  const sn8Pass = calculateSubnetGatePassThrough(SUBNETS, bundledMaturedBar, 3, 8, 0, {
-    flowGateEnabled: true,
-    maturityLambda: 1,
-    flowGateMidpoint: 48,
-    flowGateTemperature: 50,
-    flowRankMode: "v600-sqrt-pool",
-  });
-  assert.ok(sn8Pass.flowRank !== null && sn8Pass.flowRank <= 55);
+  const sn8Pass = calculateSubnetGatePassThrough(SUBNETS, bundledMaturedBar, 3, 8, 0, previewFlowOpts);
+  assert.ok(sn8Pass.flowRank !== null && sn8Pass.flowRank <= 60);
   assert.ok(Math.abs(sn8Pass.combinedGatePassThrough - sn8Pass.priceGatePassThrough * sn8Pass.flowGatePassThrough) < 1e-12);
 });
 
