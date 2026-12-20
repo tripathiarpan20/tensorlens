@@ -143,6 +143,7 @@ test("ships finished metadata, data, and social preview", async () => {
   assert.match(page, /\/api\/taostats\/snapshot/);
   assert.match(page, /\/api\/taostats\/conviction/);
   assert.match(page, /\/api\/taostats\/gamma/);
+  assert.match(page, /\/api\/finney\/flow/);
   assert.match(page, /calculateIncomingGammaBuys/);
   assert.match(page, /Subnet Gamma pool status/);
   assert.match(page, /split-val-breakdown/);

@@ -48,9 +48,11 @@ cap under Bittensor Release 505.
   (`PriceGateEnabled = true`, midpoint `EmissionBarRank = 48`), credited-flow
   rank sigmoid (`FlowGateEnabled`, `T = 50` when previewed), then enabled-subnet
   redistribution (no `(1 - MinerBurned)` step). Default the UI to live Finney
-  chain state (`FlowGateEnabled = false, λ = 0`, matching TaoStats) while
-  providing a `Live (Price Gate) / Preview V509 Flow Gate` switch to model
-  post-activation TaoFlow V2.
+  chain state (`FlowGateEnabled = false`, live `FlowPriceMaturityLambda = 1.0`,
+  matching TaoStats & Taoswap) while fetching live forward-only flow
+  accumulators from Finney public RPC (`/api/finney/flow`) and providing a
+  `Live (Price Gate) / Preview V509 Flow Gate` switch to model post-activation
+  TaoFlow V2.
 - Release 505 lifted the pre-v505 33% minimum miner emission floor and 33%
   combined burn+recycle cap; owner (`<= 33%`, `>= 18%` leased), validator
   (`<= 50%` and strictly `> root_baseline_share`), gamma (`<= 10%` per target),

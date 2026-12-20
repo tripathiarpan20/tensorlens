@@ -84,6 +84,7 @@ import type {
   GammaSubnetsSnapshot,
   LiveSnapshot,
 } from "./taostats-snapshot";
+import type { FinneyFlowSnapshot } from "./finney-flow";
 
 type SurfaceMode = "alpha" | "pressure";
 type WorkspaceTab = "surfaces" | "maturity" | "conviction" | "gamma";
@@ -1246,12 +1247,37 @@ export default function Home() {
   const [subnetSort, setSubnetSort] = useState<"netuid" | "price-rank" | "emission-rank">("netuid");
   const [simulateEnabled, setSimulateEnabled] = useState(false);
   const [snapshot, setSnapshot] = useState<LiveSnapshot | null>(null);
+  const [finneyFlow, setFinneyFlow] = useState<FinneyFlowSnapshot | null>(null);
+  const [finneyFlowStatus, setFinneyFlowStatus] = useState<"idle" | "loading" | "live" | "error">("idle");
   const [gateRank, setGateRank] = useState(FALLBACK_GATE_RANK);
-  const modelSubnets = snapshot?.subnets ?? FALLBACK_SUBNETS;
-  const inactiveSubnets = useMemo(
-    () => snapshot?.inactiveSubnets ?? FALLBACK_INACTIVE_SUBNETS,
-    [snapshot],
-  );
+  const baseModelSubnets = snapshot?.subnets ?? FALLBACK_SUBNETS;
+  const modelSubnets = useMemo(() => {
+    if (!finneyFlow) return baseModelSubnets;
+    return baseModelSubnets.map((subnet) => {
+      const live = finneyFlow.subnets[subnet.netuid];
+      if (!live) return subnet;
+      return {
+        ...subnet,
+        creditedFlowTao: live.creditedTao,
+        pendingFlowFraction: live.pendingFraction,
+        flowFromReplay: false,
+      };
+    });
+  }, [baseModelSubnets, finneyFlow]);
+  const baseInactiveSubnets = snapshot?.inactiveSubnets ?? FALLBACK_INACTIVE_SUBNETS;
+  const inactiveSubnets = useMemo(() => {
+    if (!finneyFlow) return baseInactiveSubnets;
+    return baseInactiveSubnets.map((subnet) => {
+      const live = finneyFlow.subnets[subnet.netuid];
+      if (!live) return subnet;
+      return {
+        ...subnet,
+        creditedFlowTao: live.creditedTao,
+        pendingFlowFraction: live.pendingFraction,
+        flowFromReplay: false,
+      };
+    });
+  }, [baseInactiveSubnets, finneyFlow]);
   const allSubnets = useMemo(
     () => [...modelSubnets, ...inactiveSubnets].sort((a, b) => a.netuid - b.netuid),
     [inactiveSubnets, modelSubnets],
@@ -1280,7 +1306,9 @@ export default function Home() {
   const [flowRankOverride, setFlowRankOverride] = useState<number | null>(null);
   const [pendingPctOverride, setPendingPctOverride] = useState<number | null>(null);
   const maturityLambda = maturityLambdaPct / 100;
-  const activeMaturityLambda = flowGatePreview ? maturityLambda : 0;
+  const liveChainMaturityLambda = finneyFlow?.maturityLambda ?? FLOW_MATURITY_DEFAULT_LAMBDA;
+  const liveChainFlowGateEnabled = finneyFlow?.flowGateEnabled ?? false;
+  const activeMaturityLambda = flowGatePreview ? maturityLambda : liveChainMaturityLambda;
   const flowMidpoint = effectiveGateRank === 0 ? defaultGateRank : effectiveGateRank;
   const hasCustomFlowParams = flowGateTemperature !== FLOW_GATE_DEFAULT_TEMPERATURE
     || maturityLambdaPct !== FLOW_MATURITY_DEFAULT_LAMBDA * 100
@@ -1617,14 +1645,21 @@ export default function Home() {
     flowGateOptions,
   );
   const priceOnlyGateBar = useMemo(() => effectiveGateRank === 0 ? 0
-    : effectiveGateRank === defaultGateRank ? snapshot?.gateBar ?? FALLBACK_GATE_BAR
-    : deriveRankGateBar(modelSubnets, effectiveGateRank),
-  [defaultGateRank, effectiveGateRank, modelSubnets, snapshot]);
+    : effectiveGateRank === defaultGateRank && liveChainMaturityLambda === 0
+      ? snapshot?.gateBar ?? FALLBACK_GATE_BAR
+      : deriveRankGateBar(modelSubnets, effectiveGateRank, liveChainMaturityLambda),
+  [defaultGateRank, effectiveGateRank, liveChainMaturityLambda, modelSubnets, snapshot]);
   const priceOnlyTaoShare = calculateTaoShare(
     scenarioSubnets,
     priceOnlyGateBar,
     gateExponent,
     selectedSubnet.netuid,
+    0,
+    {
+      priceGateEnabled: effectiveGateRank !== 0,
+      flowGateEnabled: false,
+      maturityLambda: liveChainMaturityLambda,
+    },
   );
   const previewFlowTaoShare = calculateTaoShare(
     scenarioSubnets,
@@ -2318,6 +2353,42 @@ export default function Home() {
     if (emissionsCurrentlyOff || !taoShareScenarioEnabled) return;
     setTaoShareOverride(Math.min(1, Math.max(0, value / 100)));
   };
+  const loadLiveFinneyFlow = useCallback(async () => {
+    setFinneyFlowStatus("loading");
+    try {
+      const response = await fetch("/api/finney/flow", { cache: "no-store" });
+      if (!response.ok) throw new Error("finney-flow-unavailable");
+      const data = (await response.json()) as FinneyFlowSnapshot;
+      if (!data || !data.subnets || typeof data.blockNumber !== "number") {
+        throw new Error("finney-flow-invalid");
+      }
+      setFinneyFlow(data);
+      setFinneyFlowStatus("live");
+    } catch {
+      setFinneyFlowStatus("error");
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/finney/flow", { cache: "no-store" })
+      .then((response) => {
+        if (!response.ok) throw new Error("finney-flow-unavailable");
+        return response.json() as Promise<FinneyFlowSnapshot>;
+      })
+      .then((data) => {
+        if (cancelled || !data || !data.subnets || typeof data.blockNumber !== "number") return;
+        setFinneyFlow(data);
+        setFinneyFlowStatus("live");
+      })
+      .catch(() => {
+        if (!cancelled) setFinneyFlowStatus("error");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const loadLiveSnapshot = useCallback(async (options?: { bypassCooldown?: boolean }) => {
     const trimmedKey = apiKey.trim();
     if (!trimmedKey) return;
@@ -2347,6 +2418,8 @@ export default function Home() {
     setApiKeyMessage("");
     const callTime = Date.now();
     recordApiCalls(TAOSTATS_FREE_TIER_LIMIT, callTime);
+    // Refresh live Finney on-chain flow accumulators in parallel (public RPC, zero TaoStats quota cost).
+    void loadLiveFinneyFlow();
     try {
       const response = await fetch("/api/taostats/snapshot", {
         method: "POST",
@@ -2397,7 +2470,7 @@ export default function Home() {
           : "Key rejected, data incomplete, or TaoStats unreachable.",
       );
     }
-  }, [apiKey, clearTaoShareScenario, recordApiCalls, resetPriceScenario, resetSplitScenario, scheduleConvictionFetch, scheduleGammaSubnetsFetch, selectedNetuid]);
+  }, [apiKey, clearTaoShareScenario, loadLiveFinneyFlow, recordApiCalls, resetPriceScenario, resetSplitScenario, scheduleConvictionFetch, scheduleGammaSubnetsFetch, selectedNetuid]);
 
   // 500ms ticker active only while a TaoStats rate-limit cooldown is counting down.
   useEffect(() => {
@@ -2472,7 +2545,7 @@ export default function Home() {
       <header className="hero">
         <div className="eyebrow">BITTENSOR EMISSIONS LAB / 01 · RELEASE 505–509</div>
         <h1>See where emission<br /><em>value diverges.</em></h1>
-        <p>Model how EMA-driven TAO shares, miner burn (UID 0), eTAO splits, chain-executed Gamma flows, and an optional preview of Release 509&apos;s credited-flow gate reshape a subnet&apos;s TAO allocation, miner value, capped liquidity injection and chain-buy surplus — using one coherent TaoStats snapshot when connected. Defaults to live Finney emissions (Release 505–509 Price Gate with <code>FlowGateEnabled = false, λ = 0</code> while V509 accumulators mature, matching TaoStats) with a toggle to preview post-activation TaoFlow V2. Calculations focus on miner emission liquidation, chain-executed Gamma emission sells, and chain-executed Gamma buys from other subnets, excluding other factors such as owner emission allocation and validator emission allocation.</p>
+        <p>Model how EMA-driven TAO shares, miner burn (UID 0), eTAO splits, chain-executed Gamma flows, and an optional preview of Release 509&apos;s credited-flow gate reshape a subnet&apos;s TAO allocation, miner value, capped liquidity injection and chain-buy surplus — using one coherent TaoStats snapshot when connected and live Finney on-chain flow accumulators. Defaults to live Finney emissions (Release 505–509 Price Gate with <code>FlowGateEnabled = false, λ = {liveChainMaturityLambda.toFixed(liveChainMaturityLambda % 1 === 0 ? 0 : 2)}</code> while V509 flow accumulators mature, matching TaoStats &amp; Taoswap) with a toggle to preview post-activation TaoFlow V2. Calculations focus on miner emission liquidation, chain-executed Gamma emission sells, and chain-executed Gamma buys from other subnets, excluding other factors such as owner emission allocation and validator emission allocation.</p>
       </header>
 
       <section className="selector-band is-primary-selector" aria-label="Choose a subnet">
@@ -4801,9 +4874,9 @@ export default function Home() {
           <div className="v509-flow-head">
             <div className="v509-toggle">
               {flowGatePreview ? (
-                <><strong>V509 Flow Gate · Preview</strong> (<code>FlowGateEnabled = true</code> · <code>FlowPriceMaturityLambda</code>)</>
+                <><strong>V509 Flow Gate · Preview</strong> (<code>FlowGateEnabled = true</code> · <code>λ = {maturityLambda.toFixed(maturityLambda % 1 === 0 ? 0 : 2)}</code>)</>
               ) : (
-                <><strong>Live Finney · Price Gate only</strong> (<code>FlowGateEnabled = false</code> · <code>λ = 0</code>)</>
+                <><strong>Live Finney · Price Gate only</strong> (<code>FlowGateEnabled = {String(liveChainFlowGateEnabled)}</code> · <code>λ = {liveChainMaturityLambda.toFixed(liveChainMaturityLambda % 1 === 0 ? 0 : 2)}</code>)</>
               )}
             </div>
             <div className="v509-preset-actions">
@@ -4831,6 +4904,18 @@ export default function Home() {
                   Preview V509 Flow Gate
                 </button>
               </div>
+              <button
+                type="button"
+                className="price-preset-btn"
+                disabled={finneyFlowStatus === "loading"}
+                onClick={() => void loadLiveFinneyFlow()}
+              >
+                {finneyFlowStatus === "loading"
+                  ? "Syncing Finney…"
+                  : finneyFlow
+                    ? `Finney #${finneyFlow.blockNumber.toLocaleString()} ↻`
+                    : "Sync live flow ↻"}
+              </button>
               {flowGatePreview && hasCustomFlowParams && (
                 <button
                   type="button"
@@ -4846,11 +4931,11 @@ export default function Home() {
           <p className="v509-flow-summary">
             {flowGatePreview ? (
               <>
-                Previewing post-activation 3-stage pipeline: <code>wᵢ = matured_priceᵢ × price_gate × flow_gate</code> · SN{selectedSubnet.netuid} {gatePassInfo.flowRank !== null ? <>ranks <strong>#{gatePassInfo.flowRank}/{gatePassInfo.totalFlowRanked}</strong></> : "is unranked"} (credited {compactSignedTao(gatePassInfo.creditedTao)}{gatePassInfo.flowFromReplay ? `, ${FLOW_REPLAY_CAPTURE} replay #${FLOW_REPLAY_BLOCK.toLocaleString()}` : ", live"}) · live price-only {(priceOnlyTaoShare * 100).toFixed(2)}% → preview <strong>{(derivedTaoShare * 100).toFixed(2)}%</strong>. Drivers: TAO sequestration (60d decay / 30d maturity), short countervoting, conviction locks, and immediate Gamma revenue credit.
+                Previewing post-activation 3-stage pipeline: <code>wᵢ = matured_priceᵢ × price_gate × flow_gate</code> · SN{selectedSubnet.netuid} {gatePassInfo.flowRank !== null ? <>ranks <strong>#{gatePassInfo.flowRank}/{gatePassInfo.totalFlowRanked}</strong></> : "is unranked"} (credited {compactSignedTao(gatePassInfo.creditedTao)}{finneyFlow ? `, live Finney #${finneyFlow.blockNumber.toLocaleString()}` : gatePassInfo.flowFromReplay ? `, ${FLOW_REPLAY_CAPTURE} Finney #${FLOW_REPLAY_BLOCK.toLocaleString()}` : ", live"}) · live price-only {(priceOnlyTaoShare * 100).toFixed(2)}% → preview <strong>{(derivedTaoShare * 100).toFixed(2)}%</strong>. Forward-only accumulators since block {(finneyFlow?.flowStartBlock ?? 9_750_434).toLocaleString()} (60d decay / 30d maturity, short countervoting, conviction locks, and Gamma revenue credit).
               </>
             ) : (
               <>
-                Matches live Finney &amp; TaoStats today: V509 is recording on-chain flow accumulators in the background, but flow-gated emissions remain disabled until governance activates them. SN{selectedSubnet.netuid} live Price-Only share: <strong>{(derivedTaoShare * 100).toFixed(2)}%</strong>{modeledEmissionRank !== undefined ? ` (Emission rank #${modeledEmissionRank})` : ""} · V509 preview (T={flowGateTemperature}, λ={maturityLambda.toFixed(2)}, flow rank {gatePassInfo.flowRank !== null ? `#${gatePassInfo.flowRank}/${gatePassInfo.totalFlowRanked}` : "—"}): <strong>{(previewFlowTaoShare * 100).toFixed(2)}%</strong>.
+                Matches live Finney &amp; TaoStats today: Stage 1 maturity discount (<code>λ = {liveChainMaturityLambda.toFixed(liveChainMaturityLambda % 1 === 0 ? 0 : 2)}</code>) and Stage 2 Price Gate are active while Stage 3 Flow Gate remains off (<code>FlowGateEnabled = {String(liveChainFlowGateEnabled)}</code>). SN{selectedSubnet.netuid} live Price-Only share: <strong>{(derivedTaoShare * 100).toFixed(2)}%</strong>{modeledEmissionRank !== undefined ? ` (Emission rank #${modeledEmissionRank})` : ""} · V509 preview (T={flowGateTemperature}, λ={maturityLambda.toFixed(2)}, flow rank {gatePassInfo.flowRank !== null ? `#${gatePassInfo.flowRank}/${gatePassInfo.totalFlowRanked}` : "—"}, credited {compactSignedTao(gatePassInfo.creditedTao)}): <strong>{(previewFlowTaoShare * 100).toFixed(2)}%</strong>.
               </>
             )}
           </p>
@@ -5592,7 +5677,7 @@ export default function Home() {
           <article>
             <span>02 · GATES (V505–V509)</span>
             <code>wᵢ = p_mat · g_price · g_flow</code>
-            <p>Live Finney currently runs the {effectiveGateRank === 0 ? "disabled price gate" : `fixed rank-${effectiveGateRank} Hill price gate`} with V509&apos;s flow gate off (<code>FlowGateEnabled = false, λ = 0</code>) while accumulators mature. Switching to <strong>Preview V509 Flow Gate</strong> applies matured EMA price (<code>1 − λ · pending/pool</code>) and the credited-flow rank sigmoid <code>1 / (1 + exp((rank − {flowMidpoint}) / T))</code> ({flowGatePreview ? `preview active, T=${flowGateTemperature}, λ=${maturityLambda.toFixed(2)}` : `off — live Price Gate active`}). Pre-v505 scaled demand by (1 − MinerBurned).</p>
+            <p>Live Finney currently runs Stage 1 matured EMA prices (<code>λ = {liveChainMaturityLambda.toFixed(liveChainMaturityLambda % 1 === 0 ? 0 : 2)}</code>) and the {effectiveGateRank === 0 ? "disabled price gate" : `fixed rank-${effectiveGateRank} Hill price gate`} with V509&apos;s Stage 3 flow gate off (<code>FlowGateEnabled = {String(liveChainFlowGateEnabled)}</code>) while forward-only flow accumulators mature from Finney block {(finneyFlow?.flowStartBlock ?? 9_750_434).toLocaleString()}. Switching to <strong>Preview V509 Flow Gate</strong> applies the credited-flow rank sigmoid <code>1 / (1 + exp((rank − {flowMidpoint}) / T))</code> ({flowGatePreview ? `preview active, T=${flowGateTemperature}, λ=${maturityLambda.toFixed(2)}` : `off — live Price Gate active`}) using live Finney RPC flow state. Pre-v505 scaled demand by (1 − MinerBurned).</p>
           </article>
           <article>
             <span>03 · NET PRESSURE</span>
@@ -5633,7 +5718,7 @@ export default function Home() {
         <div>
           <span>MODEL SOURCE</span>
           <b>Bittensor v505–v509 runtime formula · θ {(gateBar * 100).toFixed(3)}%</b>
-          <small>0.5 τ / block · 12-second blocks · {effectiveGateRank === 0 ? "price gate off" : `rank-${effectiveGateRank} price midpoint`} · {flowGatePreview ? `v509 flow gate preview (T=${flowGateTemperature}, λ=${maturityLambda.toFixed(2)})` : "live price gate only (v509 FlowGateEnabled = false, λ = 0)"}</small>
+          <small>0.5 τ / block · 12-second blocks · {effectiveGateRank === 0 ? "price gate off" : `rank-${effectiveGateRank} price midpoint`} · {flowGatePreview ? `v509 flow gate preview (T=${flowGateTemperature}, λ=${maturityLambda.toFixed(2)})` : `live price gate (FlowGateEnabled = ${String(liveChainFlowGateEnabled)}, λ = ${liveChainMaturityLambda.toFixed(liveChainMaturityLambda % 1 === 0 ? 0 : 2)})`}{finneyFlow ? ` · live Finney flow #${finneyFlow.blockNumber.toLocaleString()}` : ` · fallback flow #${FLOW_REPLAY_BLOCK.toLocaleString()}`}</small>
         </div>
       </section>
 
