@@ -2567,3 +2567,1051 @@ export function calculateIncomingGammaBuys(
     sources,
   };
 }
+
+// --- Release 509 instantaneous owner buyback & burn P&L model ---
+
+export type BuybackPriceMode = "flow-only" | "amm-and-ema";
+export type BuybackPnlBasis = "total-tao" | "net-pressure";
+
+export const BUYBACK_EMA_CONVERGENCE_DAYS = 30;
+
+export type AmmBuybackImpact = {
+  buybackTao: number;
+  alphaBurned: number;
+  avgExecPrice: number;
+  postSpotPrice: number;
+  slippagePct: number;
+  postPoolTao: number;
+};
+
+export function estimateAmmBuybackImpact(
+  spotPrice: number,
+  poolTao: number,
+  buybackTao: number,
+): AmmBuybackImpact {
+  const safeSpot = Math.max(0, Number.isFinite(spotPrice) ? spotPrice : 0);
+  const safePool = Math.max(0, Number.isFinite(poolTao) ? poolTao : 0);
+  const safeX = Math.max(0, Number.isFinite(buybackTao) ? buybackTao : 0);
+  const postPoolTao = safePool + safeX;
+
+  if (safeX <= 0 || safeSpot <= 0) {
+    return {
+      buybackTao: safeX,
+      alphaBurned: 0,
+      avgExecPrice: safeSpot,
+      postSpotPrice: safeSpot,
+      slippagePct: 0,
+      postPoolTao,
+    };
+  }
+  if (safePool <= 0) {
+    return {
+      buybackTao: safeX,
+      alphaBurned: safeX / safeSpot,
+      avgExecPrice: safeSpot,
+      postSpotPrice: safeSpot,
+      slippagePct: 0,
+      postPoolTao,
+    };
+  }
+
+  const ratio = 1 + safeX / safePool;
+  const avgExecPrice = safeSpot * ratio;
+  const postSpotPrice = safeSpot * ratio * ratio;
+  const alphaBurned = safeX / avgExecPrice;
+  const slippagePct = (safeX / safePool) * 100;
+
+  return {
+    buybackTao: safeX,
+    alphaBurned,
+    avgExecPrice,
+    postSpotPrice,
+    slippagePct,
+    postPoolTao,
+  };
+}
+
+// Applies a Day-0 instantaneous buyback & burn of `buybackTao` to `netuid` while
+// leaving every other subnet unchanged. Mirrors Day 0 of `analyzeBuybackBurnCurve`.
+export function applyInstantBuybackToSubnets(
+  subnets: ModeledSubnetPoint[],
+  netuid: number,
+  buybackTao: number,
+  options?: {
+    priceMode?: BuybackPriceMode;
+    maturityLambda?: number;
+    applySpotPrice?: boolean;
+  },
+): ModeledSubnetPoint[] {
+  if (!Number.isFinite(buybackTao) || buybackTao <= 0) return subnets;
+  const maturityLambda = clamp(
+    Number.isFinite(options?.maturityLambda) ? options!.maturityLambda! : 1,
+    0,
+    1,
+  );
+  const priceMode: BuybackPriceMode = options?.priceMode ?? "flow-only";
+  const applySpotPrice = options?.applySpotPrice !== false;
+
+  return subnets.map((subnet) => {
+    if (subnet.netuid !== netuid) return subnet;
+    const amm = estimateAmmBuybackImpact(subnet.spotPrice, subnet.totalTao, buybackTao);
+    const resolved = resolveMaturedPrice(subnet, maturityLambda);
+    const pendingTao = typeof subnet.pendingFlowTao === "number" && Number.isFinite(subnet.pendingFlowTao)
+      ? Math.max(0, subnet.pendingFlowTao)
+      : resolved.pendingFraction * Math.max(0, subnet.totalTao);
+    const postPendingFraction = amm.postPoolTao > 0
+      ? clamp(pendingTao / amm.postPoolTao, 0, 1)
+      : resolved.pendingFraction;
+    const liftSpot = priceMode === "amm-and-ema" && applySpotPrice && amm.postSpotPrice > 0;
+    return {
+      ...subnet,
+      totalTao: amm.postPoolTao,
+      creditedFlowTao: resolved.creditedTao + buybackTao,
+      pendingFlowTao: pendingTao,
+      pendingFlowFraction: postPendingFraction,
+      flowFromReplay: false,
+      spotPrice: liftSpot ? amm.postSpotPrice : subnet.spotPrice,
+    };
+  });
+}
+
+// Exact instantaneous buyback & burn TAO required to achieve `targetScore` under either
+// V600 (credited / sqrt(pool + X)) or V509 (raw credited + X), assuming burned alpha
+// releases pending credit immediately.
+export function solveBuybackTaoForFlowScore(
+  creditedFlowTao: number,
+  poolTao: number,
+  targetScore: number,
+  flowRankMode: FlowRankMode = "v600-sqrt-pool",
+): number | null {
+  const safeFlow = Number.isFinite(creditedFlowTao) ? creditedFlowTao : 0;
+  const safePool = Math.max(0, Number.isFinite(poolTao) ? poolTao : 0);
+  if (!Number.isFinite(targetScore)) return null;
+
+  const currentScore = calculateFlowRankingScore(safeFlow, safePool, flowRankMode);
+  if (currentScore >= targetScore) return 0;
+
+  if (flowRankMode === "v509-raw-tao") {
+    return Math.max(0, targetScore - safeFlow);
+  }
+
+  // Solve (R0 + X) / sqrt(T0 + X) = S  =>  u^2 - S*u + (R0 - T0) = 0 with u = sqrt(T0 + X).
+  const discriminant = targetScore * targetScore - 4 * (safeFlow - safePool);
+  if (discriminant < 0) return null;
+  const sqrtD = Math.sqrt(discriminant);
+  const u = (targetScore + sqrtD) / 2;
+  const minU = Math.sqrt(safePool);
+  if (!Number.isFinite(u) || u <= minU) return 0;
+  return Math.max(0, u * u - safePool);
+}
+
+export type BuybackBurnTimelinePoint = {
+  day: number;
+  remainingCreditedBoostTao: number;
+  creditedFlowTao: number;
+  flowRank: number | null;
+  flowGatePassThrough: number;
+  emaPrice: number;
+  emissionShare: number;
+  dailyTaoEmission: number;
+  dailyTaoDelta: number;
+  dailyNetBuy: number;
+  dailyNetBuyDelta: number;
+  cumulativeGainTao: number;
+  cumulativeGainUsd: number;
+  cumulativeNetGainTao: number;
+  cumulativeNetGainUsd: number;
+};
+
+export type BuybackBurnPoint = {
+  buybackTao: number;
+  buybackUsd: number;
+  alphaBurned: number;
+  avgExecPrice: number;
+  postSpotPrice: number;
+  slippagePct: number;
+  postPoolTao: number;
+  day0CreditedFlowTao: number;
+  day0FlowRank: number | null;
+  day0FlowGate: number;
+  day0EmissionShare: number;
+  day0DailyTaoEmission: number;
+  day0DailyTaoDelta: number;
+  day0DailyNetBuyDelta: number;
+  cumulativeTaoGain: number;
+  cumulativeNetBuyGain: number;
+  cumulativeGainTao: number;
+  cumulativeGainUsd: number;
+  netGainTao: number;
+  netGainUsd: number;
+  roiPct: number;
+  returnMultiple: number;
+  paybackDays: number | null;
+};
+
+export type BuybackBurnMilestone = {
+  id: string;
+  label: string;
+  targetRank: number | null;
+  buybackTao: number;
+  buybackUsd: number;
+  day0FlowRank: number | null;
+  day0FlowGate: number;
+  day0DailyTaoDelta: number;
+  cumulativeGainTao: number;
+  cumulativeGainUsd: number;
+  netGainTao: number;
+  netGainUsd: number;
+  roiPct: number;
+  paybackDays: number | null;
+  isOptimal: boolean;
+};
+
+export type BuybackBurnBaseline = {
+  netuid: number;
+  name: string;
+  emissionEnabled: boolean;
+  spotPrice: number;
+  emaPrice: number;
+  poolTao: number;
+  creditedFlowTao: number;
+  pendingFraction: number;
+  pendingTao: number;
+  flowRank: number | null;
+  totalFlowRanked: number;
+  priceGatePassThrough: number;
+  flowGatePassThrough: number;
+  emissionShare: number;
+  dailyTaoEmission: number;
+  dailyNetBuy: number;
+};
+
+export type BuybackBurnAnalysis = {
+  baseline: BuybackBurnBaseline;
+  horizonDays: number;
+  priceMode: BuybackPriceMode;
+  pnlBasis: BuybackPnlBasis;
+  flowRankMode: FlowRankMode;
+  flowGateMidpoint: number;
+  flowGateTemperature: number;
+  maturityLambda: number;
+  taoUsdRate: number;
+  rank1ThresholdTao: number | null;
+  autoMaxTao: number;
+  maxTao: number;
+  points: BuybackBurnPoint[];
+  optimalPoint: BuybackBurnPoint;
+  breakEvenMinTao: number | null;
+  breakEvenMaxTao: number | null;
+  milestones: BuybackBurnMilestone[];
+  selectedPoint: BuybackBurnPoint;
+  selectedTimeline: BuybackBurnTimelinePoint[];
+};
+
+type PrecomputedPeer = {
+  netuid: number;
+  emissionEnabled: boolean;
+  maturedPrice: number;
+  rankingScore: number;
+};
+
+type BuybackEvaluatorContext = {
+  selected: ModeledSubnetPoint;
+  selectedPendingTao: number;
+  selectedCreditedTao: number;
+  selectedPendingFraction: number;
+  rankedPeers: PrecomputedPeer[];
+  otherMaturedTotal: number;
+  priceGateEnabled: boolean;
+  gateBar: number;
+  gateExponent: number;
+  flowMidpoint: number;
+  flowTemperature: number;
+  maturityLambda: number;
+  flowRankMode: FlowRankMode;
+  flowGateLookup: number[];
+  blockEmissionTao: number;
+  blocksPerDay: number;
+  taoUsdRate: number;
+  minerShare: number;
+  minerBurn: number;
+  gammaShare: number;
+  incomingGammaBuyTaoPerBlock: number;
+  alphaRate: number;
+  baseline: BuybackBurnBaseline;
+  baselineDailyNetBuy: number;
+};
+
+function roundNiceUpperBound(raw: number): number {
+  const safe = Math.max(100, Number.isFinite(raw) ? raw : 1000);
+  const magnitude = Math.pow(10, Math.floor(Math.log10(safe)));
+  const normalized = safe / magnitude;
+  const nice = normalized <= 1
+    ? 1
+    : normalized <= 1.5
+      ? 1.5
+      : normalized <= 2
+        ? 2
+        : normalized <= 2.5
+          ? 2.5
+          : normalized <= 3
+            ? 3
+            : normalized <= 5
+              ? 5
+              : normalized <= 7.5
+                ? 7.5
+                : 10;
+  return Math.round(nice * magnitude);
+}
+
+function priceWeightForMatured(
+  maturedPrice: number,
+  maturedTotal: number,
+  priceGateEnabled: boolean,
+  gateBar: number,
+  gateExponent: number,
+) {
+  if (maturedPrice <= 0 || maturedTotal <= 0) return 0;
+  const share = maturedPrice / maturedTotal;
+  if (!priceGateEnabled) return share;
+  const ratio = gateBar / share;
+  const pow = gateExponent === 3 ? ratio * ratio * ratio : Math.pow(ratio, gateExponent);
+  return share / (1 + pow);
+}
+
+function buildRankedPeerTables(
+  ctx: BuybackEvaluatorContext,
+  selectedMaturedPrice: number,
+) {
+  const maturedTotal = ctx.otherMaturedTotal + selectedMaturedPrice;
+  const selectedPriceWeight = priceWeightForMatured(
+    selectedMaturedPrice,
+    maturedTotal,
+    ctx.priceGateEnabled,
+    ctx.gateBar,
+    ctx.gateExponent,
+  );
+  const count = ctx.rankedPeers.length;
+  const prefixWeight = new Float64Array(count + 1);
+  const peerWeights = new Float64Array(count);
+  for (let i = 0; i < count; i++) {
+    const pw = priceWeightForMatured(
+      ctx.rankedPeers[i].maturedPrice,
+      maturedTotal,
+      ctx.priceGateEnabled,
+      ctx.gateBar,
+      ctx.gateExponent,
+    );
+    peerWeights[i] = pw;
+    prefixWeight[i + 1] = prefixWeight[i] + pw * ctx.flowGateLookup[i + 1];
+  }
+  const suffixShiftedWeight = new Float64Array(count + 1);
+  for (let i = count - 1; i >= 0; i--) {
+    suffixShiftedWeight[i] = suffixShiftedWeight[i + 1] + peerWeights[i] * ctx.flowGateLookup[i + 2];
+  }
+
+  return {
+    selectedPriceWeight,
+    rankedPeers: ctx.rankedPeers,
+    prefixWeight,
+    suffixShiftedWeight,
+  };
+}
+
+function evalDynamicDayEmission(
+  ctx: BuybackEvaluatorContext,
+  selectedMaturedPrice: number,
+  score: number,
+) {
+  const maturedTotal = ctx.otherMaturedTotal + selectedMaturedPrice;
+  const selectedPriceWeight = priceWeightForMatured(
+    selectedMaturedPrice,
+    maturedTotal,
+    ctx.priceGateEnabled,
+    ctx.gateBar,
+    ctx.gateExponent,
+  );
+  if (selectedPriceWeight <= 0) {
+    return { flowRank: null as number | null, flowGatePassThrough: 0, emissionShare: 0 };
+  }
+  const peers = ctx.rankedPeers;
+  const idx = findInsertionRankIndex(peers, score, ctx.selected.netuid);
+  const flowRank = idx + 1;
+  const flowGatePassThrough = ctx.flowGateLookup[flowRank]
+    ?? calculateFlowGatePassThrough(flowRank, ctx.flowMidpoint, ctx.flowTemperature);
+  const selectedCombined = selectedPriceWeight * flowGatePassThrough;
+  let totalCombined = selectedCombined;
+  for (let i = 0; i < peers.length; i++) {
+    const pw = priceWeightForMatured(
+      peers[i].maturedPrice,
+      maturedTotal,
+      ctx.priceGateEnabled,
+      ctx.gateBar,
+      ctx.gateExponent,
+    );
+    const rank = i < idx ? i + 1 : i + 2;
+    totalCombined += pw * ctx.flowGateLookup[rank];
+  }
+  return {
+    flowRank,
+    flowGatePassThrough,
+    emissionShare: totalCombined > 0 ? selectedCombined / totalCombined : 0,
+  };
+}
+
+function findInsertionRankIndex(
+  rankedPeers: Array<{ netuid: number; rankingScore: number }>,
+  score: number,
+  selectedNetuid: number,
+) {
+  let lo = 0;
+  let hi = rankedPeers.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const peer = rankedPeers[mid];
+    const peerAhead = peer.rankingScore > score || (peer.rankingScore === score && peer.netuid < selectedNetuid);
+    if (peerAhead) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function buildBuybackEvaluatorContext(params: {
+  subnets: ModeledSubnetPoint[];
+  selectedNetuid: number;
+  gateBar: number;
+  gateExponent: number;
+  taoUsdRate: number;
+  blockEmissionTao?: number;
+  blocksPerDay?: number;
+  minerBurn?: number;
+  incomingGammaBuyTaoPerBlock?: number;
+  flowOptions?: FlowGateOptions;
+}): BuybackEvaluatorContext | null {
+  const selected = params.subnets.find((subnet) => subnet.netuid === params.selectedNetuid);
+  if (!selected) return null;
+
+  const blockEmissionTao = params.blockEmissionTao ?? 0.5;
+  const blocksPerDay = params.blocksPerDay ?? 7200;
+  const taoUsdRate = Math.max(0, Number.isFinite(params.taoUsdRate) ? params.taoUsdRate : 0);
+  const priceGateEnabled = params.flowOptions?.priceGateEnabled !== false && params.gateBar > 0;
+  const flowMidpoint = Math.max(
+    1,
+    Number.isFinite(params.flowOptions?.flowGateMidpoint)
+      ? params.flowOptions!.flowGateMidpoint!
+      : DEFAULT_FLOW_GATE_MIDPOINT,
+  );
+  const flowTemperature = Math.max(
+    0.1,
+    Number.isFinite(params.flowOptions?.flowGateTemperature)
+      ? params.flowOptions!.flowGateTemperature!
+      : DEFAULT_FLOW_GATE_TEMPERATURE,
+  );
+  const maturityLambda = clamp(
+    Number.isFinite(params.flowOptions?.maturityLambda) ? params.flowOptions!.maturityLambda! : 1,
+    0,
+    1,
+  );
+  const flowRankMode: FlowRankMode = params.flowOptions?.flowRankMode ?? "v600-sqrt-pool";
+
+  const selectedResolved = resolveMaturedPrice(selected, maturityLambda);
+  const selectedPendingTao = typeof selected.pendingFlowTao === "number" && Number.isFinite(selected.pendingFlowTao)
+    ? Math.max(0, selected.pendingFlowTao)
+    : selectedResolved.pendingFraction * Math.max(0, selected.totalTao);
+
+  const rankedPeers: PrecomputedPeer[] = [];
+  let otherMaturedTotal = 0;
+  for (const subnet of params.subnets) {
+    if (subnet.netuid === selected.netuid) continue;
+    const resolved = resolveMaturedPrice(subnet, maturityLambda);
+    otherMaturedTotal += resolved.maturedPrice;
+    if (subnet.emissionEnabled && resolved.maturedPrice > 0) {
+      rankedPeers.push({
+        netuid: subnet.netuid,
+        emissionEnabled: true,
+        maturedPrice: resolved.maturedPrice,
+        rankingScore: calculateFlowRankingScore(resolved.creditedTao, subnet.totalTao, flowRankMode),
+      });
+    }
+  }
+  rankedPeers.sort((a, b) => (a.rankingScore !== b.rankingScore ? b.rankingScore - a.rankingScore : a.netuid - b.netuid));
+
+  const maxRankSlots = params.subnets.length + 4;
+  const flowGateLookup: number[] = new Array(maxRankSlots + 1).fill(0);
+  for (let rank = 1; rank <= maxRankSlots; rank++) {
+    flowGateLookup[rank] = calculateFlowGatePassThrough(rank, flowMidpoint, flowTemperature);
+  }
+
+  const alphaRate = alphaEmissionRate(selected.totalAlpha);
+  const minerShare = resolveMinerShare(selected.minerShare, MINER_FRACTION);
+  const minerBurn = clamp(
+    typeof params.minerBurn === "number" && Number.isFinite(params.minerBurn) ? params.minerBurn : selected.minerBurned,
+    0,
+    1,
+  );
+  const gammaShare = resolveGammaShare(selected.gammaShare, 0);
+  const incomingGammaBuyTaoPerBlock = Math.max(0, params.incomingGammaBuyTaoPerBlock ?? 0);
+
+  const baselineEval = calculateSubnetGatePassThrough(
+    params.subnets,
+    params.gateBar,
+    params.gateExponent,
+    selected.netuid,
+    0,
+    {
+      priceGateEnabled,
+      flowGateEnabled: true,
+      flowGateMidpoint: flowMidpoint,
+      flowGateTemperature: flowTemperature,
+      maturityLambda,
+      flowRankMode,
+    },
+  );
+  const baselineTaoPerBlock = selected.emissionEnabled ? baselineEval.emissionShare * blockEmissionTao : 0;
+  const baselineRouting = calculateEmissionRouting(
+    baselineTaoPerBlock,
+    selected.spotPrice,
+    selected.rootProportion,
+    alphaRate,
+  );
+  const baselineMinerLiq = calculateMinerLiquidation(alphaRate, minerShare, minerBurn, selected.spotPrice);
+  const baselineGammaSell = calculateGammaEmissionSell(alphaRate, gammaShare, selected.spotPrice);
+  const baselineDailyNetBuy = (
+    baselineRouting.chainBuyTao
+    + incomingGammaBuyTaoPerBlock
+    - baselineMinerLiq.minerTao
+    - baselineGammaSell.gammaTao
+  ) * blocksPerDay;
+
+  const baseline: BuybackBurnBaseline = {
+    netuid: selected.netuid,
+    name: selected.name,
+    emissionEnabled: selected.emissionEnabled,
+    spotPrice: selected.spotPrice,
+    emaPrice: selected.emaPrice,
+    poolTao: Math.max(0, selected.totalTao),
+    creditedFlowTao: selectedResolved.creditedTao,
+    pendingFraction: selectedResolved.pendingFraction,
+    pendingTao: selectedPendingTao,
+    flowRank: baselineEval.flowRank,
+    totalFlowRanked: baselineEval.totalFlowRanked,
+    priceGatePassThrough: baselineEval.priceGatePassThrough,
+    flowGatePassThrough: baselineEval.flowGatePassThrough,
+    emissionShare: selected.emissionEnabled ? baselineEval.emissionShare : 0,
+    dailyTaoEmission: baselineTaoPerBlock * blocksPerDay,
+    dailyNetBuy: baselineDailyNetBuy,
+  };
+
+  return {
+    selected,
+    selectedPendingTao,
+    selectedCreditedTao: selectedResolved.creditedTao,
+    selectedPendingFraction: selectedResolved.pendingFraction,
+    rankedPeers,
+    otherMaturedTotal,
+    priceGateEnabled,
+    gateBar: params.gateBar,
+    gateExponent: params.gateExponent,
+    flowMidpoint,
+    flowTemperature,
+    maturityLambda,
+    flowRankMode,
+    flowGateLookup,
+    blockEmissionTao,
+    blocksPerDay,
+    taoUsdRate,
+    minerShare,
+    minerBurn,
+    gammaShare,
+    incomingGammaBuyTaoPerBlock,
+    alphaRate,
+    baseline,
+    baselineDailyNetBuy,
+  };
+}
+
+function evaluateBuybackPointWithContext(
+  ctx: BuybackEvaluatorContext,
+  buybackTao: number,
+  horizonDays: number,
+  priceMode: BuybackPriceMode,
+  pnlBasis: BuybackPnlBasis,
+  collectTimeline = false,
+): { point: BuybackBurnPoint; timeline: BuybackBurnTimelinePoint[] } {
+  const safeX = Math.max(0, Number.isFinite(buybackTao) ? buybackTao : 0);
+  const safeHorizon = Math.max(1, Math.min(365, Math.round(horizonDays)));
+  const amm = estimateAmmBuybackImpact(ctx.selected.spotPrice, ctx.baseline.poolTao, safeX);
+  const postPoolTao = amm.postPoolTao;
+
+  if (safeX <= 0) {
+    const timeline: BuybackBurnTimelinePoint[] = [];
+    if (collectTimeline) {
+      for (let day = 0; day < safeHorizon; day++) {
+        timeline.push({
+          day,
+          remainingCreditedBoostTao: 0,
+          creditedFlowTao: ctx.selectedCreditedTao,
+          flowRank: ctx.baseline.flowRank,
+          flowGatePassThrough: ctx.baseline.flowGatePassThrough,
+          emaPrice: ctx.baseline.emaPrice,
+          emissionShare: ctx.baseline.emissionShare,
+          dailyTaoEmission: ctx.baseline.dailyTaoEmission,
+          dailyTaoDelta: 0,
+          dailyNetBuy: ctx.baselineDailyNetBuy,
+          dailyNetBuyDelta: 0,
+          cumulativeGainTao: 0,
+          cumulativeGainUsd: 0,
+          cumulativeNetGainTao: 0,
+          cumulativeNetGainUsd: 0,
+        });
+      }
+    }
+    return {
+      point: {
+        buybackTao: 0,
+        buybackUsd: 0,
+        alphaBurned: 0,
+        avgExecPrice: ctx.baseline.spotPrice,
+        postSpotPrice: ctx.baseline.spotPrice,
+        slippagePct: 0,
+        postPoolTao: ctx.baseline.poolTao,
+        day0CreditedFlowTao: ctx.selectedCreditedTao,
+        day0FlowRank: ctx.baseline.flowRank,
+        day0FlowGate: ctx.baseline.flowGatePassThrough,
+        day0EmissionShare: ctx.baseline.emissionShare,
+        day0DailyTaoEmission: ctx.baseline.dailyTaoEmission,
+        day0DailyTaoDelta: 0,
+        day0DailyNetBuyDelta: 0,
+        cumulativeTaoGain: 0,
+        cumulativeNetBuyGain: 0,
+        cumulativeGainTao: 0,
+        cumulativeGainUsd: 0,
+        netGainTao: 0,
+        netGainUsd: 0,
+        roiPct: 0,
+        returnMultiple: 0,
+        paybackDays: 0,
+      },
+      timeline,
+    };
+  }
+
+  // Burning alpha releases its pending credit immediately; pre-existing pending TAO dilutes over larger pool.
+  const pendingFractionAfter = safeX <= 0
+    ? ctx.selectedPendingFraction
+    : postPoolTao > 0
+      ? clamp(ctx.selectedPendingTao / postPoolTao, 0, 1)
+      : ctx.selectedPendingFraction;
+
+  const spotPriceForRouting = priceMode === "amm-and-ema" ? amm.postSpotPrice : ctx.selected.spotPrice;
+  const deltaCappedSpot = priceMode === "amm-and-ema"
+    ? Math.max(0, Math.min(amm.postSpotPrice, 1) - Math.min(ctx.selected.spotPrice, 1))
+    : 0;
+
+  const minerLiq = calculateMinerLiquidation(ctx.alphaRate, ctx.minerShare, ctx.minerBurn, spotPriceForRouting);
+  const gammaSell = calculateGammaEmissionSell(ctx.alphaRate, ctx.gammaShare, spotPriceForRouting);
+  const staticTables = priceMode === "flow-only" || deltaCappedSpot <= 1e-12
+    ? buildRankedPeerTables(
+      ctx,
+      Math.max(0, ctx.selected.emaPrice) * Math.max(0, 1 - ctx.maturityLambda * pendingFractionAfter),
+    )
+    : null;
+
+  let cumulativeTaoGain = 0;
+  let cumulativeNetBuyGain = 0;
+  let day0FlowRank: number | null = ctx.baseline.flowRank;
+  let day0FlowGate = ctx.baseline.flowGatePassThrough;
+  let day0EmissionShare = ctx.baseline.emissionShare;
+  let day0DailyTaoEmission = ctx.baseline.dailyTaoEmission;
+  let day0DailyTaoDelta = 0;
+  let day0DailyNetBuyDelta = 0;
+  let paybackDays: number | null = safeX <= 0 ? 0 : null;
+  const timeline: BuybackBurnTimelinePoint[] = [];
+
+  for (let day = 0; day < safeHorizon; day++) {
+    const remainingBoost = safeX * Math.exp(-day / FLOW_DECAY_DAYS);
+    const creditedFlowTao = ctx.selectedCreditedTao + remainingBoost;
+    const emaPriceT = deltaCappedSpot > 1e-12
+      ? Math.min(1, Math.max(0, ctx.selected.emaPrice) + deltaCappedSpot * (1 - Math.exp(-day / BUYBACK_EMA_CONVERGENCE_DAYS)))
+      : Math.max(0, ctx.selected.emaPrice);
+
+    let flowRank: number | null = null;
+    let flowGatePassThrough = 0;
+    let emissionShare = 0;
+
+    if (ctx.selected.emissionEnabled && emaPriceT > 0) {
+      const score = calculateFlowRankingScore(creditedFlowTao, postPoolTao, ctx.flowRankMode);
+      if (staticTables) {
+        if (staticTables.selectedPriceWeight > 0) {
+          const idx = findInsertionRankIndex(staticTables.rankedPeers, score, ctx.selected.netuid);
+          flowRank = idx + 1;
+          flowGatePassThrough = ctx.flowGateLookup[flowRank]
+            ?? calculateFlowGatePassThrough(flowRank, ctx.flowMidpoint, ctx.flowTemperature);
+          const selectedCombined = staticTables.selectedPriceWeight * flowGatePassThrough;
+          const gatedTotal = staticTables.prefixWeight[idx] + selectedCombined + staticTables.suffixShiftedWeight[idx];
+          emissionShare = gatedTotal > 0 ? selectedCombined / gatedTotal : 0;
+        }
+      } else {
+        const maturedPriceT = emaPriceT * Math.max(0, 1 - ctx.maturityLambda * pendingFractionAfter);
+        const evaluated = evalDynamicDayEmission(ctx, maturedPriceT, score);
+        flowRank = evaluated.flowRank;
+        flowGatePassThrough = evaluated.flowGatePassThrough;
+        emissionShare = evaluated.emissionShare;
+      }
+    }
+
+    const taoPerBlock = emissionShare * ctx.blockEmissionTao;
+    const dailyTaoEmission = taoPerBlock * ctx.blocksPerDay;
+    const dailyTaoDelta = dailyTaoEmission - ctx.baseline.dailyTaoEmission;
+
+    const routing = calculateEmissionRouting(
+      taoPerBlock,
+      spotPriceForRouting,
+      ctx.selected.rootProportion,
+      ctx.alphaRate,
+    );
+    const dailyNetBuy = (
+      routing.chainBuyTao
+      + ctx.incomingGammaBuyTaoPerBlock
+      - minerLiq.minerTao
+      - gammaSell.gammaTao
+    ) * ctx.blocksPerDay;
+    const dailyNetBuyDelta = dailyNetBuy - ctx.baselineDailyNetBuy;
+
+    const prevGain = pnlBasis === "net-pressure" ? cumulativeNetBuyGain : cumulativeTaoGain;
+    cumulativeTaoGain += dailyTaoDelta;
+    cumulativeNetBuyGain += dailyNetBuyDelta;
+    const nextGain = pnlBasis === "net-pressure" ? cumulativeNetBuyGain : cumulativeTaoGain;
+
+    if (paybackDays === null && safeX > 0 && nextGain >= safeX) {
+      const stepGain = nextGain - prevGain;
+      const frac = stepGain > 1e-12 ? clamp((safeX - prevGain) / stepGain, 0, 1) : 1;
+      paybackDays = day + frac;
+    }
+
+    if (day === 0) {
+      day0FlowRank = flowRank;
+      day0FlowGate = flowGatePassThrough;
+      day0EmissionShare = emissionShare;
+      day0DailyTaoEmission = dailyTaoEmission;
+      day0DailyTaoDelta = dailyTaoDelta;
+      day0DailyNetBuyDelta = dailyNetBuyDelta;
+    }
+
+    if (collectTimeline) {
+      const cumNet = nextGain - safeX;
+      timeline.push({
+        day,
+        remainingCreditedBoostTao: remainingBoost,
+        creditedFlowTao,
+        flowRank,
+        flowGatePassThrough,
+        emaPrice: emaPriceT,
+        emissionShare,
+        dailyTaoEmission,
+        dailyTaoDelta,
+        dailyNetBuy,
+        dailyNetBuyDelta,
+        cumulativeGainTao: nextGain,
+        cumulativeGainUsd: nextGain * ctx.taoUsdRate,
+        cumulativeNetGainTao: cumNet,
+        cumulativeNetGainUsd: cumNet * ctx.taoUsdRate,
+      });
+    }
+  }
+
+  const cumulativeGainTao = pnlBasis === "net-pressure" ? cumulativeNetBuyGain : cumulativeTaoGain;
+  const netGainTao = cumulativeGainTao - safeX;
+  const buybackUsd = safeX * ctx.taoUsdRate;
+  const cumulativeGainUsd = cumulativeGainTao * ctx.taoUsdRate;
+  const netGainUsd = netGainTao * ctx.taoUsdRate;
+  const roiPct = safeX > 0 ? (netGainTao / safeX) * 100 : 0;
+  const returnMultiple = safeX > 0 ? cumulativeGainTao / safeX : 0;
+
+  return {
+    point: {
+      buybackTao: safeX,
+      buybackUsd,
+      alphaBurned: amm.alphaBurned,
+      avgExecPrice: amm.avgExecPrice,
+      postSpotPrice: amm.postSpotPrice,
+      slippagePct: amm.slippagePct,
+      postPoolTao,
+      day0CreditedFlowTao: ctx.selectedCreditedTao + safeX,
+      day0FlowRank,
+      day0FlowGate,
+      day0EmissionShare,
+      day0DailyTaoEmission,
+      day0DailyTaoDelta,
+      day0DailyNetBuyDelta,
+      cumulativeTaoGain,
+      cumulativeNetBuyGain,
+      cumulativeGainTao,
+      cumulativeGainUsd,
+      netGainTao,
+      netGainUsd,
+      roiPct,
+      returnMultiple,
+      paybackDays,
+    },
+    timeline,
+  };
+}
+
+export function analyzeBuybackBurnCurve(params: {
+  subnets: ModeledSubnetPoint[];
+  selectedNetuid: number;
+  gateBar: number;
+  gateExponent: number;
+  taoUsdRate: number;
+  horizonDays?: number;
+  priceMode?: BuybackPriceMode;
+  pnlBasis?: BuybackPnlBasis;
+  selectedBuybackTao?: number;
+  maxBuybackTao?: number | null;
+  sampleCount?: number;
+  blockEmissionTao?: number;
+  blocksPerDay?: number;
+  minerBurn?: number;
+  incomingGammaBuyTaoPerBlock?: number;
+  flowOptions?: FlowGateOptions;
+}): BuybackBurnAnalysis | null {
+  const ctx = buildBuybackEvaluatorContext(params);
+  if (!ctx) return null;
+
+  const horizonDays = Math.max(7, Math.min(365, Math.round(params.horizonDays ?? 180)));
+  const priceMode: BuybackPriceMode = params.priceMode ?? "flow-only";
+  const pnlBasis: BuybackPnlBasis = params.pnlBasis ?? "total-tao";
+  const sampleCount = Math.max(24, Math.min(120, Math.round(params.sampleCount ?? 64)));
+
+  // Determine exact TAO thresholds to overtake key peer ranks at Day 0.
+  const baseMatured = Math.max(0, ctx.selected.emaPrice) * Math.max(0, 1 - ctx.maturityLambda * ctx.selectedPendingFraction);
+  const baseTables = buildRankedPeerTables(ctx, baseMatured);
+  const rankThresholdFor = (targetRank: number): number | null => {
+    if (!ctx.selected.emissionEnabled || baseTables.selectedPriceWeight <= 0) return null;
+    if (ctx.baseline.flowRank !== null && ctx.baseline.flowRank <= targetRank) return 0;
+    const peerIndex = targetRank - 1;
+    if (peerIndex < 0 || peerIndex >= baseTables.rankedPeers.length) return 0;
+    const peer = baseTables.rankedPeers[peerIndex];
+    const needed = solveBuybackTaoForFlowScore(
+      ctx.selectedCreditedTao,
+      ctx.baseline.poolTao,
+      peer.rankingScore,
+      ctx.flowRankMode,
+    );
+    if (needed === null) return null;
+    // If our netuid is higher than the peer's, add a tiny epsilon so we strictly pass ties.
+    const tieBump = ctx.selected.netuid > peer.netuid ? Math.max(1e-4, needed * 1e-6) : 0;
+    return needed + tieBump;
+  };
+
+  const rank1ThresholdTao = rankThresholdFor(1);
+  let rawAutoMax = rank1ThresholdTao !== null && rank1ThresholdTao > 0
+    ? Math.max(500, rank1ThresholdTao * 2.5)
+    : Math.max(500, Math.min(5_000, ctx.baseline.poolTao * 0.08));
+  if (rank1ThresholdTao !== null && rank1ThresholdTao > 0 && ctx.selected.emissionEnabled) {
+    // Expand auto-range while net gain is still climbing so the chart naturally frames the peak + diminishing returns.
+    let probeX = roundNiceUpperBound(Math.min(100_000, rawAutoMax));
+    let prevNet = evaluateBuybackPointWithContext(ctx, probeX * 0.65, horizonDays, priceMode, pnlBasis, false).point.netGainTao;
+    let curNet = evaluateBuybackPointWithContext(ctx, probeX, horizonDays, priceMode, pnlBasis, false).point.netGainTao;
+    for (let step = 0; step < 4 && curNet > prevNet + 1 && probeX < 50_000; step++) {
+      prevNet = curNet;
+      probeX = roundNiceUpperBound(Math.min(100_000, probeX * 2));
+      curNet = evaluateBuybackPointWithContext(ctx, probeX, horizonDays, priceMode, pnlBasis, false).point.netGainTao;
+    }
+    rawAutoMax = probeX;
+  }
+  const autoMaxTao = roundNiceUpperBound(Math.min(100_000, rawAutoMax));
+  const maxTao = typeof params.maxBuybackTao === "number" && Number.isFinite(params.maxBuybackTao) && params.maxBuybackTao > 0
+    ? params.maxBuybackTao
+    : autoMaxTao;
+
+  // Build sorted unique X grid: dense uniform grid + exact rank thresholds + selected X.
+  const candidateXs = new Set<number>([0, maxTao]);
+  for (let i = 1; i < sampleCount; i++) {
+    candidateXs.add((maxTao * i) / sampleCount);
+  }
+  const keyTargetRanks = [ctx.flowMidpoint, 25, 10, 5, 3, 2, 1];
+  for (const targetRank of keyTargetRanks) {
+    const threshold = rankThresholdFor(targetRank);
+    if (threshold !== null && threshold > 0 && threshold < maxTao) {
+      candidateXs.add(threshold);
+      if (threshold * 1.15 < maxTao) candidateXs.add(threshold * 1.15);
+    }
+  }
+  // Also inject a few finer steps near the lower end so small-buyback curves look crisp.
+  for (const frac of [0.005, 0.01, 0.02, 0.035, 0.05, 0.075]) {
+    candidateXs.add(maxTao * frac);
+  }
+
+  const rawSelectedX = typeof params.selectedBuybackTao === "number" && Number.isFinite(params.selectedBuybackTao)
+    ? Math.max(0, params.selectedBuybackTao)
+    : null;
+  if (rawSelectedX !== null && rawSelectedX <= maxTao) {
+    candidateXs.add(rawSelectedX);
+  }
+
+  const sortedXs = [...candidateXs].sort((a, b) => a - b);
+  const points: BuybackBurnPoint[] = sortedXs.map(
+    (x) => evaluateBuybackPointWithContext(ctx, x, horizonDays, priceMode, pnlBasis, false).point,
+  );
+
+  // Locate optimal point on the swept range (tie-break toward smaller X).
+  let optimalPoint = points[0];
+  for (const pt of points) {
+    if (pt.netGainTao > optimalPoint.netGainTao + 1e-6) {
+      optimalPoint = pt;
+    }
+  }
+
+  // Refine around the optimal point with a few extra interior probes if optimal > 0.
+  const optimalIdx = points.indexOf(optimalPoint);
+  let refinedOptimal: BuybackBurnPoint | null = null;
+  if (optimalIdx > 0 && optimalIdx < points.length - 1) {
+    const leftX = points[optimalIdx - 1].buybackTao;
+    const rightX = points[optimalIdx + 1].buybackTao;
+    if (rightX - leftX > 1) {
+      for (const frac of [0.25, 0.5, 0.75]) {
+        const probeX = leftX + (rightX - leftX) * frac;
+        const probe = evaluateBuybackPointWithContext(ctx, probeX, horizonDays, priceMode, pnlBasis, false).point;
+        if (probe.netGainTao > optimalPoint.netGainTao + 1e-6) {
+          optimalPoint = probe;
+          refinedOptimal = probe;
+        }
+      }
+    }
+  }
+  if (refinedOptimal) {
+    points.push(refinedOptimal);
+    points.sort((a, b) => a.buybackTao - b.buybackTao);
+  }
+
+  // Compute break-even window [breakEvenMinTao, breakEvenMaxTao] along the swept curve.
+  let breakEvenMinTao: number | null = null;
+  let breakEvenMaxTao: number | null = null;
+  let seenPositive = false;
+  for (let i = 0; i < points.length; i++) {
+    const cur = points[i];
+    if (!seenPositive && cur.netGainTao > 1e-6) {
+      seenPositive = true;
+      if (i === 0) {
+        breakEvenMinTao = 0;
+      } else {
+        const prev = points[i - 1];
+        if (prev.buybackTao === 0) {
+          breakEvenMinTao = 0;
+        } else {
+          const span = cur.netGainTao - prev.netGainTao;
+          const frac = span > 1e-12 ? clamp((0 - prev.netGainTao) / span, 0, 1) : 0;
+          breakEvenMinTao = prev.buybackTao + (cur.buybackTao - prev.buybackTao) * frac;
+        }
+      }
+    } else if (seenPositive && cur.netGainTao <= 0) {
+      const prev = points[i - 1];
+      const span = prev.netGainTao - cur.netGainTao;
+      const frac = span > 1e-12 ? clamp(prev.netGainTao / span, 0, 1) : 1;
+      breakEvenMaxTao = prev.buybackTao + (cur.buybackTao - prev.buybackTao) * frac;
+      break;
+    }
+  }
+
+  const effectiveSelectedX = rawSelectedX !== null
+    ? rawSelectedX
+    : optimalPoint.buybackTao > 0
+      ? optimalPoint.buybackTao
+      : rank1ThresholdTao !== null && rank1ThresholdTao > 0
+        ? Math.min(maxTao, rank1ThresholdTao)
+        : Math.min(maxTao, roundNiceUpperBound(maxTao * 0.25));
+
+  const selectedEval = evaluateBuybackPointWithContext(
+    ctx,
+    effectiveSelectedX,
+    horizonDays,
+    priceMode,
+    pnlBasis,
+    true,
+  );
+
+  // Build Key Buyback Thresholds / Rank Ladder milestones.
+  const milestoneSpecs: Array<{ id: string; label: string; targetRank: number | null; x: number; isOptimal?: boolean }> = [
+    { id: "baseline", label: "Baseline (No buyback)", targetRank: ctx.baseline.flowRank, x: 0 },
+  ];
+  const seenRankIds = new Set<number>();
+  const rankCandidates = [
+    { rank: ctx.flowMidpoint, label: `Flow Midpoint (#${ctx.flowMidpoint} · 50% gate)` },
+    { rank: 25, label: "Top 25 Flow (#25)" },
+    { rank: 10, label: "Top 10 Flow (#10)" },
+    { rank: 3, label: "Top 3 Flow (#3)" },
+    { rank: 1, label: "Rank #1 Flow (Max gate)" },
+  ];
+  for (const item of rankCandidates) {
+    if (seenRankIds.has(item.rank)) continue;
+    seenRankIds.add(item.rank);
+    if (ctx.baseline.flowRank !== null && ctx.baseline.flowRank <= item.rank && item.rank !== 1) continue;
+    const threshold = rankThresholdFor(item.rank);
+    if (threshold === null || threshold <= 0) continue;
+    milestoneSpecs.push({
+      id: `rank-${item.rank}`,
+      label: item.label,
+      targetRank: item.rank,
+      x: threshold,
+    });
+  }
+  if (optimalPoint.buybackTao > 0) {
+    milestoneSpecs.push({
+      id: "optimal",
+      label: "Peak Net Gain (Optimal X*)",
+      targetRank: optimalPoint.day0FlowRank,
+      x: optimalPoint.buybackTao,
+      isOptimal: true,
+    });
+  }
+
+  milestoneSpecs.sort((a, b) => a.x - b.x || (a.isOptimal ? 1 : -1));
+  const milestones: BuybackBurnMilestone[] = milestoneSpecs.map((spec) => {
+    const pt = spec.x === 0
+      ? points[0]
+      : spec.isOptimal
+        ? optimalPoint
+        : evaluateBuybackPointWithContext(ctx, spec.x, horizonDays, priceMode, pnlBasis, false).point;
+    return {
+      id: spec.id,
+      label: spec.label,
+      targetRank: spec.targetRank,
+      buybackTao: pt.buybackTao,
+      buybackUsd: pt.buybackUsd,
+      day0FlowRank: pt.day0FlowRank,
+      day0FlowGate: pt.day0FlowGate,
+      day0DailyTaoDelta: pt.day0DailyTaoDelta,
+      cumulativeGainTao: pt.cumulativeGainTao,
+      cumulativeGainUsd: pt.cumulativeGainUsd,
+      netGainTao: pt.netGainTao,
+      netGainUsd: pt.netGainUsd,
+      roiPct: pt.roiPct,
+      paybackDays: pt.paybackDays,
+      isOptimal: Boolean(spec.isOptimal),
+    };
+  });
+
+  return {
+    baseline: ctx.baseline,
+    horizonDays,
+    priceMode,
+    pnlBasis,
+    flowRankMode: ctx.flowRankMode,
+    flowGateMidpoint: ctx.flowMidpoint,
+    flowGateTemperature: ctx.flowTemperature,
+    maturityLambda: ctx.maturityLambda,
+    taoUsdRate: ctx.taoUsdRate,
+    rank1ThresholdTao,
+    autoMaxTao,
+    maxTao,
+    points,
+    optimalPoint,
+    breakEvenMinTao,
+    breakEvenMaxTao,
+    milestones,
+    selectedPoint: selectedEval.point,
+    selectedTimeline: selectedEval.timeline,
+  };
+}

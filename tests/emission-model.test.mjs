@@ -4,7 +4,9 @@ import test from "node:test";
 import {
   aggregateSubnetConviction,
   alphaForRootProportion,
+  analyzeBuybackBurnCurve,
   applyAlphaPriceScenario,
+  applyInstantBuybackToSubnets,
   buildEmissionWeightPreset,
   buildSimulationNetwork,
   calculateCreditedFlowAfterDays,
@@ -37,6 +39,7 @@ import {
   deriveRankGateBar,
   deriveSubnetPoolAlpha,
   deriveTargetPriceForAlphaRank,
+  estimateAmmBuybackImpact,
   estimateDaysToTargetAlpha,
   estimateLpCeilingAndMaturity,
   estimateSubnetMaturityPeriod,
@@ -50,11 +53,12 @@ import {
   resolveMinerShare,
   rootProportionForAlpha,
   setEmissionWeightSlot,
+  solveBuybackTaoForFlowScore,
   solveEmaForTaoShare,
   summarizeGammaPool,
   validateEmissionWeights,
 } from "../app/emission-model.ts";
-import { INACTIVE_SUBNETS, SUBNETS, V509_FLOW_REPLAY } from "../app/emission-data.ts";
+import { INACTIVE_SUBNETS, SUBNETS, TAO_USD, V509_FLOW_REPLAY } from "../app/emission-data.ts";
 import {
   buildConvictionSnapshot,
   buildGammaDepositsSnapshot,
@@ -1513,4 +1517,188 @@ test("calculateIncomingGammaBuys aggregates active peer routes and lifts net pre
   });
   assert.equal(strongBoost.netPositiveRootProp, 1);
   assert.equal(strongBoost.netPositiveDays, 0);
+});
+
+test("estimateAmmBuybackImpact and solveBuybackTaoForFlowScore match exact AMM and V509/V600 math", () => {
+  const amm = estimateAmmBuybackImpact(0.01, 10_000, 1_000);
+  // Constant-product: ratio = 1.1, avgPrice = 0.011, postSpot = 0.0121, slippage = 10%
+  assert.ok(Math.abs(amm.avgExecPrice - 0.011) < 1e-12);
+  assert.ok(Math.abs(amm.postSpotPrice - 0.0121) < 1e-12);
+  assert.ok(Math.abs(amm.slippagePct - 10) < 1e-12);
+  assert.ok(Math.abs(amm.alphaBurned - 1_000 / 0.011) < 1e-9);
+  assert.equal(amm.postPoolTao, 11_000);
+
+  const zeroAmm = estimateAmmBuybackImpact(0.01, 10_000, 0);
+  assert.equal(zeroAmm.alphaBurned, 0);
+  assert.equal(zeroAmm.postSpotPrice, 0.01);
+
+  // V509 raw TAO linear solver
+  const rawNeeded = solveBuybackTaoForFlowScore(-250, 10_000, 150, "v509-raw-tao");
+  assert.equal(rawNeeded, 400);
+
+  // V600 sqrt-pool quadratic solver round-trips exact score (both negative and positive targets)
+  for (const targetScore of [-1.0, 0, 2.5, 12.0]) {
+    const needed = solveBuybackTaoForFlowScore(-200, 10_000, targetScore, "v600-sqrt-pool");
+    assert.ok(needed !== null && needed >= 0);
+    const achieved = calculateFlowRankingScore(-200 + needed, 10_000 + needed, "v600-sqrt-pool");
+    assert.ok(Math.abs(achieved - targetScore) < 1e-9, `expected score ${targetScore}, got ${achieved}`);
+  }
+});
+
+test("analyzeBuybackBurnCurve matches exact V509 pipeline on Day 0, converts USD, and models diminishing returns", () => {
+  const gateBar = deriveRankGateBar(SUBNETS, 48, 1);
+  const flowOptions = {
+    priceGateEnabled: true,
+    flowGateEnabled: true,
+    flowGateMidpoint: 48,
+    flowGateTemperature: 50,
+    maturityLambda: 1,
+    flowRankMode: "v600-sqrt-pool",
+  };
+
+  const sn1 = SUBNETS.find((s) => s.netuid === 1);
+  assert.ok(sn1);
+  const sn1Curve = analyzeBuybackBurnCurve({
+    subnets: SUBNETS,
+    selectedNetuid: 1,
+    gateBar,
+    gateExponent: 3,
+    taoUsdRate: TAO_USD,
+    horizonDays: 180,
+    priceMode: "flow-only",
+    pnlBasis: "total-tao",
+    selectedBuybackTao: 500,
+    maxBuybackTao: 3000,
+    flowOptions,
+  });
+  assert.ok(sn1Curve);
+
+  // At X = 0, incremental gain and net gain must be identically 0.
+  assert.equal(sn1Curve.points[0].buybackTao, 0);
+  assert.equal(sn1Curve.points[0].cumulativeGainTao, 0);
+  assert.equal(sn1Curve.points[0].netGainTao, 0);
+  assert.equal(sn1Curve.points[0].netGainUsd, 0);
+
+  // Day-0 share & rank must match brute-force calculateSubnetGatePassThrough to machine precision.
+  const sn1Flow = resolveMaturedPrice(sn1, 1);
+  const bruteSubnets = SUBNETS.map((sub) => sub.netuid === 1
+    ? {
+      ...sub,
+      totalTao: sub.totalTao + 500,
+      creditedFlowTao: sn1Flow.creditedTao + 500,
+      pendingFlowFraction: (sn1Flow.pendingFraction * sub.totalTao) / (sub.totalTao + 500),
+      flowFromReplay: false,
+    }
+    : sub);
+  const brute = calculateSubnetGatePassThrough(bruteSubnets, gateBar, 3, 1, 0, flowOptions);
+  assert.equal(sn1Curve.selectedPoint.day0FlowRank, brute.flowRank);
+  assert.ok(Math.abs(sn1Curve.selectedPoint.day0EmissionShare - brute.emissionShare) < 1e-12);
+
+  // USD conversion matches taoUsdRate exactly.
+  assert.ok(Math.abs(sn1Curve.selectedPoint.buybackUsd - 500 * TAO_USD) < 1e-9);
+  assert.ok(Math.abs(sn1Curve.selectedPoint.netGainUsd - sn1Curve.selectedPoint.netGainTao * TAO_USD) < 1e-9);
+
+  // Diminishing returns: SN1 peaks at an interior optimum then turns net negative at 3000 TAO.
+  assert.ok(sn1Curve.optimalPoint.buybackTao > 0 && sn1Curve.optimalPoint.buybackTao < 3000);
+  assert.ok(sn1Curve.optimalPoint.netGainTao > 0);
+  const tailPoint = sn1Curve.points.at(-1);
+  assert.ok(tailPoint && tailPoint.netGainTao < 0, "oversized buyback should turn net negative after rank saturation");
+  assert.ok(sn1Curve.breakEvenMaxTao !== null && sn1Curve.breakEvenMaxTao > sn1Curve.optimalPoint.buybackTao);
+
+  // Timeline consistency: final day matches point netGainTao, and paybackDays sits within horizon.
+  assert.equal(sn1Curve.selectedTimeline.length, 180);
+  assert.ok(Math.abs(sn1Curve.selectedTimeline.at(-1).cumulativeNetGainTao - sn1Curve.selectedPoint.netGainTao) < 1e-9);
+  assert.ok(sn1Curve.selectedPoint.paybackDays !== null && sn1Curve.selectedPoint.paybackDays > 0 && sn1Curve.selectedPoint.paybackDays < 180);
+
+  // AMM + EMA mode stays exact 0 at X=0 and lifts total TAO gain at X=500 relative to flow-only.
+  const sn1Amm = analyzeBuybackBurnCurve({
+    subnets: SUBNETS,
+    selectedNetuid: 1,
+    gateBar,
+    gateExponent: 3,
+    taoUsdRate: TAO_USD,
+    horizonDays: 180,
+    priceMode: "amm-and-ema",
+    pnlBasis: "total-tao",
+    selectedBuybackTao: 500,
+    maxBuybackTao: 3000,
+    flowOptions,
+  });
+  assert.ok(sn1Amm);
+  assert.equal(sn1Amm.points[0].netGainTao, 0);
+  assert.ok(sn1Amm.selectedPoint.cumulativeTaoGain > sn1Curve.selectedPoint.cumulativeTaoGain);
+  assert.ok(sn1Amm.selectedPoint.postSpotPrice > sn1.spotPrice);
+
+  // Net-pressure basis on a young subnet (SN7, root_prop ~83%) reflects LP absorption vs total TAO.
+  const sn7Total = analyzeBuybackBurnCurve({
+    subnets: SUBNETS,
+    selectedNetuid: 7,
+    gateBar,
+    gateExponent: 3,
+    taoUsdRate: TAO_USD,
+    horizonDays: 180,
+    priceMode: "flow-only",
+    pnlBasis: "total-tao",
+    selectedBuybackTao: 200,
+    flowOptions,
+  });
+  const sn7Pressure = analyzeBuybackBurnCurve({
+    subnets: SUBNETS,
+    selectedNetuid: 7,
+    gateBar,
+    gateExponent: 3,
+    taoUsdRate: TAO_USD,
+    horizonDays: 180,
+    priceMode: "flow-only",
+    pnlBasis: "net-pressure",
+    selectedBuybackTao: 200,
+    flowOptions,
+  });
+  assert.ok(sn7Total && sn7Pressure);
+  assert.ok(
+    sn7Pressure.selectedPoint.cumulativeGainTao <= sn7Total.selectedPoint.cumulativeGainTao + 1e-9,
+    "young subnet LP cap absorption means net-pressure gain cannot exceed total TAO emission gain",
+  );
+
+  // Emission-disabled subnet yields exact -X net loss across all X and optimalX = 0.
+  const disabledSubnets = SUBNETS.map((s) => s.netuid === 1 ? { ...s, emissionEnabled: false } : s);
+  const disabledRes = analyzeBuybackBurnCurve({
+    subnets: disabledSubnets,
+    selectedNetuid: 1,
+    gateBar,
+    gateExponent: 3,
+    taoUsdRate: TAO_USD,
+    horizonDays: 90,
+    selectedBuybackTao: 500,
+    flowOptions,
+  });
+  assert.ok(disabledRes);
+  assert.equal(disabledRes.optimalPoint.buybackTao, 0);
+  assert.equal(disabledRes.selectedPoint.cumulativeGainTao, 0);
+  assert.equal(disabledRes.selectedPoint.netGainTao, -500);
+  assert.equal(disabledRes.selectedPoint.paybackDays, null);
+
+  // applyInstantBuybackToSubnets leaves subnets untouched at 0 TAO and matches Day 0 of analyzeBuybackBurnCurve for X > 0.
+  assert.equal(applyInstantBuybackToSubnets(SUBNETS, 1, 0), SUBNETS);
+  const perturbedFlowOnly = applyInstantBuybackToSubnets(SUBNETS, 1, 500, { priceMode: "flow-only", maturityLambda: 1 });
+  const perturbedSn1 = perturbedFlowOnly.find((s) => s.netuid === 1);
+  assert.ok(perturbedSn1);
+  assert.equal(perturbedSn1.spotPrice, sn1.spotPrice);
+  assert.equal(perturbedSn1.totalTao, sn1.totalTao + 500);
+  const perturbedPass = calculateSubnetGatePassThrough(perturbedFlowOnly, gateBar, 3, 1, 0, flowOptions);
+  assert.equal(perturbedPass.flowRank, sn1Curve.selectedPoint.day0FlowRank);
+  assert.ok(Math.abs(perturbedPass.emissionShare - sn1Curve.selectedPoint.day0EmissionShare) < 1e-12);
+  // Peers remain unchanged
+  assert.deepEqual(perturbedFlowOnly.find((s) => s.netuid === 51), SUBNETS.find((s) => s.netuid === 51));
+
+  // In amm-and-ema mode, applyInstantBuybackToSubnets lifts spotPrice to postSpotPrice (unless applySpotPrice is false).
+  const perturbedAmm = applyInstantBuybackToSubnets(SUBNETS, 1, 500, { priceMode: "amm-and-ema", maturityLambda: 1 });
+  const ammSn1 = perturbedAmm.find((s) => s.netuid === 1);
+  assert.ok(ammSn1 && Math.abs(ammSn1.spotPrice - sn1Amm.selectedPoint.postSpotPrice) < 1e-12);
+  const perturbedAmmKeepSpot = applyInstantBuybackToSubnets(SUBNETS, 1, 500, {
+    priceMode: "amm-and-ema",
+    maturityLambda: 1,
+    applySpotPrice: false,
+  });
+  assert.equal(perturbedAmmKeepSpot.find((s) => s.netuid === 1)?.spotPrice, sn1.spotPrice);
 });
