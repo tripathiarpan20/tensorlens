@@ -2631,6 +2631,50 @@ export function estimateAmmBuybackImpact(
   };
 }
 
+// Applies a Day-0 instantaneous buyback & burn of `buybackTao` to `netuid` while
+// leaving every other subnet unchanged. Mirrors Day 0 of `analyzeBuybackBurnCurve`.
+export function applyInstantBuybackToSubnets(
+  subnets: ModeledSubnetPoint[],
+  netuid: number,
+  buybackTao: number,
+  options?: {
+    priceMode?: BuybackPriceMode;
+    maturityLambda?: number;
+    applySpotPrice?: boolean;
+  },
+): ModeledSubnetPoint[] {
+  if (!Number.isFinite(buybackTao) || buybackTao <= 0) return subnets;
+  const maturityLambda = clamp(
+    Number.isFinite(options?.maturityLambda) ? options!.maturityLambda! : 1,
+    0,
+    1,
+  );
+  const priceMode: BuybackPriceMode = options?.priceMode ?? "flow-only";
+  const applySpotPrice = options?.applySpotPrice !== false;
+
+  return subnets.map((subnet) => {
+    if (subnet.netuid !== netuid) return subnet;
+    const amm = estimateAmmBuybackImpact(subnet.spotPrice, subnet.totalTao, buybackTao);
+    const resolved = resolveMaturedPrice(subnet, maturityLambda);
+    const pendingTao = typeof subnet.pendingFlowTao === "number" && Number.isFinite(subnet.pendingFlowTao)
+      ? Math.max(0, subnet.pendingFlowTao)
+      : resolved.pendingFraction * Math.max(0, subnet.totalTao);
+    const postPendingFraction = amm.postPoolTao > 0
+      ? clamp(pendingTao / amm.postPoolTao, 0, 1)
+      : resolved.pendingFraction;
+    const liftSpot = priceMode === "amm-and-ema" && applySpotPrice && amm.postSpotPrice > 0;
+    return {
+      ...subnet,
+      totalTao: amm.postPoolTao,
+      creditedFlowTao: resolved.creditedTao + buybackTao,
+      pendingFlowTao: pendingTao,
+      pendingFlowFraction: postPendingFraction,
+      flowFromReplay: false,
+      spotPrice: liftSpot ? amm.postSpotPrice : subnet.spotPrice,
+    };
+  });
+}
+
 // Exact instantaneous buyback & burn TAO required to achieve `targetScore` under either
 // V600 (credited / sqrt(pool + X)) or V509 (raw credited + X), assuming burned alpha
 // releases pending credit immediately.

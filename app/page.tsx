@@ -27,6 +27,7 @@ import {
   alphaForRootProportion,
   analyzeBuybackBurnCurve,
   applyAlphaPriceScenario,
+  applyInstantBuybackToSubnets,
   buildEmissionWeightPreset,
   buildSimulationNetwork,
   BUYBACK_EMA_CONVERGENCE_DAYS,
@@ -1888,10 +1889,21 @@ export default function Home() {
   const [flowRankMode, setFlowRankMode] = useState<FlowRankMode>("v600-sqrt-pool");
   const [flowRankOverride, setFlowRankOverride] = useState<number | null>(null);
   const [pendingPctOverride, setPendingPctOverride] = useState<number | null>(null);
+  const [buybackHorizonDays, setBuybackHorizonDays] = useState(180);
+  const [buybackPriceMode, setBuybackPriceMode] = useState<BuybackPriceMode>("flow-only");
+  const [buybackPnlBasis, setBuybackPnlBasis] = useState<BuybackPnlBasis>("total-tao");
+  const [buybackChartMode, setBuybackChartMode] = useState<BuybackChartMode>("curve");
+  const [buybackAmountTao, setBuybackAmountTao] = useState(0);
+  const [buybackMaxTao, setBuybackMaxTao] = useState<number | null>(null);
+  const [buybackScrubIndex, setBuybackScrubIndex] = useState<number | null>(null);
+  const [buybackTaoDraft, setBuybackTaoDraft] = useState<string | null>(null);
+  const [buybackUsdDraft, setBuybackUsdDraft] = useState<string | null>(null);
+  const buybackActive = buybackAmountTao > 0;
+  const effectiveFlowGateEnabled = flowGatePreview || buybackActive;
   const maturityLambda = maturityLambdaPct / 100;
   const liveChainMaturityLambda = finneyFlow?.maturityLambda ?? FLOW_MATURITY_DEFAULT_LAMBDA;
   const liveChainFlowGateEnabled = finneyFlow?.flowGateEnabled ?? false;
-  const activeMaturityLambda = flowGatePreview ? maturityLambda : liveChainMaturityLambda;
+  const activeMaturityLambda = effectiveFlowGateEnabled ? maturityLambda : liveChainMaturityLambda;
   const flowMidpoint = effectiveGateRank === 0 ? defaultGateRank : effectiveGateRank;
   const hasCustomFlowParams = flowGateTemperature !== FLOW_GATE_DEFAULT_TEMPERATURE
     || maturityLambdaPct !== FLOW_MATURITY_DEFAULT_LAMBDA * 100
@@ -1912,17 +1924,17 @@ export default function Home() {
   const gateExponent = snapshot?.gateExponent ?? FALLBACK_GATE_EXPONENT;
   const networkFlowGateOptions = useMemo<FlowGateOptions>(() => ({
     priceGateEnabled: effectiveGateRank !== 0,
-    flowGateEnabled: flowGatePreview,
+    flowGateEnabled: effectiveFlowGateEnabled,
     flowGateMidpoint: flowMidpoint,
     flowGateTemperature,
     maturityLambda: activeMaturityLambda,
     flowRankMode,
-  }), [activeMaturityLambda, effectiveGateRank, flowGatePreview, flowGateTemperature, flowMidpoint, flowRankMode]);
+  }), [activeMaturityLambda, effectiveFlowGateEnabled, effectiveGateRank, flowGateTemperature, flowMidpoint, flowRankMode]);
   const flowGateOptions = useMemo<FlowGateOptions>(() => ({
     ...networkFlowGateOptions,
-    selectedFlowRankOverride: flowGatePreview ? flowRankOverride : null,
-    selectedPendingFractionOverride: flowGatePreview && pendingPctOverride !== null ? pendingPctOverride / 100 : null,
-  }), [flowGatePreview, flowRankOverride, networkFlowGateOptions, pendingPctOverride]);
+    selectedFlowRankOverride: flowGatePreview && !buybackActive ? flowRankOverride : null,
+    selectedPendingFractionOverride: flowGatePreview && !buybackActive && pendingPctOverride !== null ? pendingPctOverride / 100 : null,
+  }), [buybackActive, flowGatePreview, flowRankOverride, networkFlowGateOptions, pendingPctOverride]);
   const previewFlowGateOptions = useMemo<FlowGateOptions>(() => ({
     priceGateEnabled: effectiveGateRank !== 0,
     flowGateEnabled: true,
@@ -2033,7 +2045,26 @@ export default function Home() {
     () => buildSimulationNetwork(priceAdjustedModelSubnets, priceAdjustedReference, simulateEnabled),
     [priceAdjustedModelSubnets, priceAdjustedReference, simulateEnabled],
   );
-  const scenarioSubnets = simulation.subnets;
+  const baseScenarioSubnets = simulation.subnets;
+  const scenarioSubnets = useMemo(
+    () => buybackActive
+      ? applyInstantBuybackToSubnets(baseScenarioSubnets, referenceSubnet.netuid, buybackAmountTao, {
+        priceMode: buybackPriceMode,
+        maturityLambda,
+        applySpotPrice: !(priceEnabled && validTargetPrice),
+      })
+      : baseScenarioSubnets,
+    [
+      baseScenarioSubnets,
+      buybackActive,
+      buybackAmountTao,
+      buybackPriceMode,
+      maturityLambda,
+      priceEnabled,
+      referenceSubnet.netuid,
+      validTargetPrice,
+    ],
+  );
   const referenceEmissionRank = emissionRanks.get(referenceSubnet.netuid)?.rank;
   const scenarioEmissionRanks = useMemo(
     () => deriveEmissionRanks(
@@ -2059,15 +2090,6 @@ export default function Home() {
   const effectiveRootPropOverride = rootPropScenarioEnabled && activeTab !== "conviction" && activeTab !== "gamma" && activeTab !== "buyback"
     ? Math.min(1, Math.max(0.05, hypotheticalRootPropPct / 100))
     : null;
-  const [buybackHorizonDays, setBuybackHorizonDays] = useState(180);
-  const [buybackPriceMode, setBuybackPriceMode] = useState<BuybackPriceMode>("flow-only");
-  const [buybackPnlBasis, setBuybackPnlBasis] = useState<BuybackPnlBasis>("total-tao");
-  const [buybackChartMode, setBuybackChartMode] = useState<BuybackChartMode>("curve");
-  const [buybackAmountTao, setBuybackAmountTao] = useState<number | null>(null);
-  const [buybackMaxTao, setBuybackMaxTao] = useState<number | null>(null);
-  const [buybackScrubIndex, setBuybackScrubIndex] = useState<number | null>(null);
-  const [buybackTaoDraft, setBuybackTaoDraft] = useState<string | null>(null);
-  const [buybackUsdDraft, setBuybackUsdDraft] = useState<string | null>(null);
   const hypotheticalTotalAlpha = effectiveRootPropOverride !== null
     ? Math.min(20_999_999, Math.max(0, alphaForRootProportion(effectiveRootPropOverride, networkRootStakeWeight)))
     : null;
@@ -2414,7 +2436,7 @@ export default function Home() {
       horizonDays: buybackHorizonDays,
       priceMode: buybackPriceMode,
       pnlBasis: buybackPnlBasis,
-      selectedBuybackTao: buybackAmountTao ?? undefined,
+      selectedBuybackTao: buybackAmountTao,
       maxBuybackTao: buybackMaxTao,
       blockEmissionTao: BLOCK_EMISSION_TAO,
       blocksPerDay: BLOCKS_PER_DAY,
@@ -2449,26 +2471,78 @@ export default function Home() {
     referenceSubnet.netuid,
     taoUsdRate,
   ]);
+  const noBuybackComparison = buybackActive
+    ? (() => {
+      const preSubnet = baseScenarioSubnets.find((subnet) => subnet.netuid === referenceSubnet.netuid)
+        ?? priceAdjustedReference;
+      const preSpot = preSubnet.spotPrice;
+      const prePass = calculateSubnetGatePassThrough(
+        baseScenarioSubnets,
+        gateBar,
+        gateExponent,
+        referenceSubnet.netuid,
+        0,
+        networkFlowGateOptions,
+      );
+      const preShare = emissionsCurrentlyOff ? 0 : prePass.emissionShare;
+      const preTaoPerBlock = preShare * BLOCK_EMISSION_TAO;
+      const preRouting = calculateEmissionRouting(
+        preTaoPerBlock,
+        preSpot,
+        selectedSubnet.rootProportion,
+        alphaRate,
+      );
+      const preMinerLiq = calculateMinerLiquidation(alphaRate, minerShare, burn, preSpot);
+      const preGammaSell = calculateGammaEmissionSell(alphaRate, gammaShare, preSpot);
+      const preTotalTaoPerDay = preTaoPerBlock * BLOCKS_PER_DAY;
+      const preNetBuyTaoPerDay = (
+        preRouting.chainBuyTao
+        + incomingGammaBuyTaoPerBlock
+        - preMinerLiq.minerTao
+        - preGammaSell.gammaTao
+      ) * BLOCKS_PER_DAY;
+      return {
+        flowRank: prePass.flowRank,
+        emissionShare: preShare,
+        totalTaoPerDay: preTotalTaoPerDay,
+        netBuyTaoPerDay: preNetBuyTaoPerDay,
+        minerLiquidationTaoPerDay: preMinerLiq.minerTao * BLOCKS_PER_DAY,
+        deltaTotalTaoPerDay: totalTaoPerDay - preTotalTaoPerDay,
+        deltaNetBuyTaoPerDay: netBuyTaoPerDay - preNetBuyTaoPerDay,
+        deltaNetBuyUsdPerDay: (netBuyTaoPerDay - preNetBuyTaoPerDay) * taoUsdRate,
+        deltaMinerLiqTaoPerDay: minerLiquidationTaoPerDay - preMinerLiq.minerTao * BLOCKS_PER_DAY,
+      };
+    })()
+    : null;
+  const resetBuybackToZero = useCallback(() => {
+    setBuybackAmountTao(0);
+    setBuybackScrubIndex(null);
+    setBuybackTaoDraft(null);
+    setBuybackUsdDraft(null);
+    clearTaoShareScenario();
+  }, [clearTaoShareScenario]);
   const resetBuybackAssumptions = useCallback(() => {
     setBuybackHorizonDays(180);
     setBuybackPriceMode("flow-only");
     setBuybackPnlBasis("total-tao");
     setBuybackChartMode("curve");
-    setBuybackAmountTao(null);
+    setBuybackAmountTao(0);
     setBuybackMaxTao(null);
     setBuybackScrubIndex(null);
     setBuybackTaoDraft(null);
     setBuybackUsdDraft(null);
-  }, []);
+    clearTaoShareScenario();
+  }, [clearTaoShareScenario]);
   const setBuybackAmountAndExpand = useCallback((tao: number) => {
     const clean = Math.max(0, Number.isFinite(tao) ? tao : 0);
     setBuybackAmountTao(clean);
     setBuybackTaoDraft(null);
     setBuybackUsdDraft(null);
+    clearTaoShareScenario();
     if (buybackMaxTao !== null && clean > buybackMaxTao) {
       setBuybackMaxTao(Math.ceil(clean * 1.25));
     }
-  }, [buybackMaxTao]);
+  }, [buybackMaxTao, clearTaoShareScenario]);
   const youngestCohortRows = useMemo(
     () => activeTab !== "maturity"
       ? []
@@ -3003,7 +3077,7 @@ export default function Home() {
     setPendingPctOverride(null);
     setMaturityRecycleOverride(null);
     setMaturityScrubIndex(null);
-    setBuybackAmountTao(null);
+    setBuybackAmountTao(0);
     setBuybackMaxTao(null);
     setBuybackScrubIndex(null);
     setBuybackTaoDraft(null);
@@ -3123,7 +3197,7 @@ export default function Home() {
       setPendingPctOverride(null);
       setMaturityRecycleOverride(null);
       setMaturityScrubIndex(null);
-      setBuybackAmountTao(null);
+      setBuybackAmountTao(0);
       setBuybackMaxTao(null);
       setBuybackScrubIndex(null);
       setBuybackTaoDraft(null);
@@ -3524,7 +3598,9 @@ export default function Home() {
           <span>05</span>
           <strong className="workspace-tab-title">
             Buyback &amp; Burn ROI
-            <em className="tab-pill is-v509">V509</em>
+            <em className={`tab-pill ${buybackActive ? "is-buyback-active" : "is-v509"}`}>
+              {buybackActive ? `ACTIVE · ${compactTao(buybackAmountTao)}` : "V509"}
+            </em>
           </strong>
           <small>Instant burn X τ/USD · net gain/loss curve</small>
         </button>
@@ -5154,9 +5230,10 @@ export default function Home() {
                   scrubIndex={buybackScrubIndex}
                   onScrubIndex={setBuybackScrubIndex}
                   onSelectBuybackTao={(tao) => {
-                    setBuybackAmountTao(tao);
+                    setBuybackAmountTao(Math.max(0, tao));
                     setBuybackTaoDraft(null);
                     setBuybackUsdDraft(null);
+                    clearTaoShareScenario();
                   }}
                 />
                 <aside className="control-panel maturity-control-panel buyback-control-panel">
@@ -5255,9 +5332,17 @@ export default function Home() {
                         setBuybackTaoDraft(null);
                         setBuybackUsdDraft(null);
                         setBuybackScrubIndex(null);
+                        clearTaoShareScenario();
                       }}
                     />
                     <div className="maturity-presets" role="group" aria-label="Quick buyback amount presets">
+                      <button
+                        type="button"
+                        className={!buybackActive ? "is-active" : ""}
+                        onClick={resetBuybackToZero}
+                      >
+                        0 τ (Default)
+                      </button>
                       {hasProfitableWindow && (
                         <button
                           type="button"
@@ -5287,6 +5372,18 @@ export default function Home() {
                         </button>
                       ))}
                     </div>
+                    {buybackActive && (
+                      <div className="buyback-sync-banner" role="status">
+                        <span>Synced to Tab 01 · Net chain-buy pressure &amp; TAO emissions updated live</span>
+                        <button
+                          type="button"
+                          className="buyback-sync-btn"
+                          onClick={() => setActiveTab("surfaces")}
+                        >
+                          View Tab 01 →
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   <div className="maturity-control-group">
@@ -6105,13 +6202,13 @@ export default function Home() {
 
       {activeTab === "surfaces" && (
         <div id="panel-surfaces" role="tabpanel" aria-labelledby="tab-surfaces">
-      <section className={`selector-band is-secondary-selector flow-gate-band ${flowGatePreview ? "is-flow-active" : ""}`} aria-label="Network theta gate and V509 flow gate visualization">
+      <section className={`selector-band is-secondary-selector flow-gate-band ${effectiveFlowGateEnabled ? "is-flow-active" : ""}`} aria-label="Network theta gate and V509 flow gate visualization">
         <div className="gate-top-row">
           <div>
             <span>NETWORK THETA GATE &amp; V509 FLOW GATE · VISUALIZATION <em className="ownership-tag is-chain">Chain-controlled</em></span>
             <p id="gate-description">Applies to every subnet and both emission surfaces. The price midpoint stays fixed as scenario sliders move.</p>
             <p role="status">{effectiveGateRank === 0
-              ? flowGatePreview
+              ? effectiveFlowGateEnabled
                 ? "Price gate off · matured EMA demand passes 100% into the V509 flow gate preview."
                 : "Price gate off · EMA demand passes 100% (live Finney Flow Gate is off)."
               : `Rank ${effectiveGateRank} midpoint · θ ${(gateBar * 100).toFixed(3)}% of ${activeMaturityLambda > 0 ? "matured " : ""}EMA demand (v505+; pre-v505 used burn-adjusted demand).`}</p>
@@ -6135,7 +6232,9 @@ export default function Home() {
         <div className="v509-flow-bar">
           <div className="v509-flow-head">
             <div className="v509-toggle">
-              {flowGatePreview ? (
+              {buybackActive ? (
+                <><strong>V509 Flow Gate · Active via Tab 05 Buyback &amp; Burn (+{compactTao(buybackAmountTao)} / {compactUnsignedUsd(buybackAmountTao * taoUsdRate)})</strong> (<code>FlowGateEnabled = true</code> · <code>λ = {maturityLambda.toFixed(maturityLambda % 1 === 0 ? 0 : 2)}</code>)</>
+              ) : flowGatePreview ? (
                 <><strong>V509 Flow Gate · Preview</strong> (<code>FlowGateEnabled = true</code> · <code>λ = {maturityLambda.toFixed(maturityLambda % 1 === 0 ? 0 : 2)}</code>)</>
               ) : (
                 <><strong>Live Finney · Price Gate only</strong> (<code>FlowGateEnabled = {String(liveChainFlowGateEnabled)}</code> · <code>λ = {liveChainMaturityLambda.toFixed(liveChainMaturityLambda % 1 === 0 ? 0 : 2)}</code>)</>
@@ -6145,19 +6244,20 @@ export default function Home() {
               <div className="v509-mode-switch" role="group" aria-label="Emission gate mode">
                 <button
                   type="button"
-                  className={`v509-mode-btn ${!flowGatePreview ? "is-active" : ""}`}
-                  aria-pressed={!flowGatePreview}
+                  className={`v509-mode-btn ${!effectiveFlowGateEnabled ? "is-active" : ""}`}
+                  aria-pressed={!effectiveFlowGateEnabled}
                   onClick={() => {
                     setFlowGatePreview(false);
-                    clearTaoShareScenario();
+                    if (buybackActive) resetBuybackToZero();
+                    else clearTaoShareScenario();
                   }}
                 >
                   Live (Price Gate)
                 </button>
                 <button
                   type="button"
-                  className={`v509-mode-btn ${flowGatePreview ? "is-active is-preview" : ""}`}
-                  aria-pressed={flowGatePreview}
+                  className={`v509-mode-btn ${effectiveFlowGateEnabled ? "is-active is-preview" : ""}`}
+                  aria-pressed={effectiveFlowGateEnabled}
                   onClick={() => {
                     setFlowGatePreview(true);
                     clearTaoShareScenario();
@@ -6166,6 +6266,15 @@ export default function Home() {
                   Preview V509 Flow Gate
                 </button>
               </div>
+              {buybackActive && (
+                <button
+                  type="button"
+                  className="price-preset-btn"
+                  onClick={resetBuybackToZero}
+                >
+                  Reset Tab 05 (0 τ)
+                </button>
+              )}
               <button
                 type="button"
                 className="price-preset-btn"
@@ -6191,7 +6300,11 @@ export default function Home() {
           </div>
 
           <p className="v509-flow-summary">
-            {flowGatePreview ? (
+            {buybackActive ? (
+              <>
+                Tab 05 instantaneous buyback &amp; burn of <strong>+{compactTao(buybackAmountTao)}</strong> ({compactUnsignedUsd(buybackAmountTao * taoUsdRate)}) is active with V509 Flow Gate ON (<code>T = {flowGateTemperature}</code>, <code>λ = {maturityLambda.toFixed(2)}</code>, {flowRankMode === "v600-sqrt-pool" ? "V600 TAO÷√pool" : "V509 raw TAO"}) · SN{selectedSubnet.netuid} flow rank {noBuybackComparison?.flowRank !== null && noBuybackComparison?.flowRank !== undefined ? `#${noBuybackComparison.flowRank} → ` : ""}<strong>{gatePassInfo.flowRank !== null ? `#${gatePassInfo.flowRank}/${gatePassInfo.totalFlowRanked}` : "—"}</strong> · V509 share {noBuybackComparison ? `${(noBuybackComparison.emissionShare * 100).toFixed(2)}% → ` : ""}<strong>{(derivedTaoShare * 100).toFixed(2)}%</strong> ({noBuybackComparison ? `${compactSignedTao(noBuybackComparison.deltaTotalTaoPerDay)}/d TAO` : ""}). Reset Tab 05 to <code>0 τ</code> to return to the unmodified baseline.
+              </>
+            ) : flowGatePreview ? (
               <>
                 Previewing post-activation 3-stage pipeline: <code>wᵢ = matured_priceᵢ × price_gate × flow_gate</code> · SN{selectedSubnet.netuid} {gatePassInfo.flowRank !== null ? <>ranks <strong>#{gatePassInfo.flowRank}/{gatePassInfo.totalFlowRanked}</strong></> : "is unranked"} (credited {compactSignedTao(gatePassInfo.creditedTao)}{finneyFlow ? `, live Finney #${finneyFlow.blockNumber.toLocaleString()}` : gatePassInfo.flowFromReplay ? `, ${FLOW_REPLAY_CAPTURE} Finney #${FLOW_REPLAY_BLOCK.toLocaleString()}` : ", live"}) · live price-only {(priceOnlyTaoShare * 100).toFixed(2)}% → preview <strong>{(derivedTaoShare * 100).toFixed(2)}%</strong>. Forward-only accumulators since block {(finneyFlow?.flowStartBlock ?? 9_750_434).toLocaleString()} (60d decay / 30d maturity, short countervoting, conviction locks, and Gamma revenue credit).
               </>
@@ -6664,12 +6777,35 @@ export default function Home() {
                   ? "Gross chain-buy TAO − 100% miner liquidation − chain-executed Gamma emission sell · τ / day"
                   : "Gross chain-buy TAO − 100% miner-emission liquidation · τ / day"}</p>
           </div>
-          <div className={`cap-badge ${emissionsCurrentlyOff ? "" : netBuyTaoPerBlock > 0 ? "is-buying" : netBuyTaoPerBlock < 0 ? "is-selling" : ""}`}>
-            {emissionsCurrentlyOff
-              ? "EMISSIONS DISABLED"
-              : netBuyTaoPerBlock > 0 ? "NET BUY PRESSURE" : netBuyTaoPerBlock < 0 ? "NET SELL PRESSURE" : "BALANCED"}
+          <div className="cap-badge-group">
+            {buybackActive && (
+              <span className="cap-badge is-tab5-active">
+                TAB 05: +{compactTao(buybackAmountTao)} BURN
+              </span>
+            )}
+            <div className={`cap-badge ${emissionsCurrentlyOff ? "" : netBuyTaoPerBlock > 0 ? "is-buying" : netBuyTaoPerBlock < 0 ? "is-selling" : ""}`}>
+              {emissionsCurrentlyOff
+                ? "EMISSIONS DISABLED"
+                : netBuyTaoPerBlock > 0 ? "NET BUY PRESSURE" : netBuyTaoPerBlock < 0 ? "NET SELL PRESSURE" : "BALANCED"}
+            </div>
           </div>
         </div>
+        {buybackActive && noBuybackComparison && (
+          <div className="model-clarifier is-buyback-active" role="status" aria-live="polite">
+            <strong>TAB 05 BUYBACK &amp; BURN ACTIVE</strong>
+            <span>
+              Values below reflect an instantaneous <strong>+{compactTao(buybackAmountTao)} ({compactUnsignedUsd(buybackAmountTao * taoUsdRate)})</strong> owner buyback &amp; burn from Tab 05 with V509 Flow Gate ON (Rank {noBuybackComparison.flowRank !== null ? `#${noBuybackComparison.flowRank}` : "—"} → {gatePassInfo.flowRank !== null ? `#${gatePassInfo.flowRank}` : "—"} · TAO emission {compactSignedTao(noBuybackComparison.deltaTotalTaoPerDay)}/d · Net pressure {compactSignedTao(noBuybackComparison.deltaNetBuyTaoPerDay)}/d / {compactUsd(noBuybackComparison.deltaNetBuyUsdPerDay)}/d vs 0 τ burn{buybackPriceMode === "amm-and-ema" && !(priceEnabled && validTargetPrice) ? ` · AMM spot ${selectedSubnet.spotPrice.toFixed(5)} τ` : ""}).
+            </span>
+            <div className="clarifier-actions">
+              <button type="button" className="clarifier-btn" onClick={() => openWorkspaceTab("buyback")}>
+                Edit in Tab 05 →
+              </button>
+              <button type="button" className="clarifier-btn is-reset" onClick={resetBuybackToZero}>
+                Reset to 0 τ
+              </button>
+            </div>
+          </div>
+        )}
         <div className="workspace-grid">
           <IsometricSurface
             mode="pressure"
@@ -6721,7 +6857,9 @@ export default function Home() {
                 ? hasTaoShareOverride
                   ? `Hypothetical TAO jump active: ${sharePercent.toFixed(3)}% vs ${derivedSharePercent.toFixed(3)}% EMA-derived${impliedOverrideEma ? ` (implies ~${impliedOverrideEma.emaPrice.toFixed(4)} τ EMA${impliedOverrideEma.cappedByProtocol ? ", above 1.0 τ EMA cap" : ""})` : ""}. Miner burn cuts miner liquidation only (pre-v505 it cut TAO share).`
                   : `Hypothetical TAO emission unlocked — slide to test a TAO emission jump above or below the current ${derivedSharePercent.toFixed(3)}% EMA-derived share.`
-                : `Decoupled (v505): miner burn cuts miner liquidation only — unlike pre-v505, burning on UID 0 no longer cuts TAO share. TAO emission stays locked to ${derivedSharePercent.toFixed(3)}% (${flowGatePreview ? `EMA + θ + v509 Flow #${gatePassInfo.flowRank ?? "—"} preview` : "live EMA + θ price gate · Flow Gate off"}); check above to model a hypothetical TAO jump.`}</p>
+                : buybackActive
+                  ? `Affected by Tab 05 (+${compactTao(buybackAmountTao)} / ${compactUnsignedUsd(buybackAmountTao * taoUsdRate)} buyback & burn, V509 Flow #${gatePassInfo.flowRank ?? "—"}): TAO emission shifted to ${derivedSharePercent.toFixed(3)}%${noBuybackComparison ? ` (from ${(noBuybackComparison.emissionShare * 100).toFixed(3)}% at 0 τ burn)` : ""}. Reset Tab 05 to 0 τ to restore baseline.`
+                  : `Decoupled (v505): miner burn cuts miner liquidation only — unlike pre-v505, burning on UID 0 no longer cuts TAO share. TAO emission stays locked to ${derivedSharePercent.toFixed(3)}% (${flowGatePreview ? `EMA + θ + v509 Flow #${gatePassInfo.flowRank ?? "—"} preview` : "live EMA + θ price gate · Flow Gate off"}); check above to model a hypothetical TAO jump.`}</p>
             <div className="alpha-result chain-buy-result">
               <span>NET CHAIN-BUY PRESSURE / DAY</span>
               <div className={`chain-buy-result-values ${netBuyTaoPerDay >= 0 ? "positive" : "negative"}`}>
@@ -6748,6 +6886,22 @@ export default function Home() {
               <span>CHAIN BUY {(chainBuyShare * 100).toFixed(1)}% · {chainBuyNetworkPct.toFixed(2)}% net</span>
             </div>
             <div className="metric-pair">
+              {buybackActive && noBuybackComparison && (
+                <>
+                  <div>
+                    <span>TAB 05 BUYBACK Δ NET / DAY</span>
+                    <b className={noBuybackComparison.deltaNetBuyTaoPerDay >= 0 ? "is-tab5-pos" : "is-tab5-neg"}>
+                      {compactSignedTao(noBuybackComparison.deltaNetBuyTaoPerDay)} ({compactUsd(noBuybackComparison.deltaNetBuyUsdPerDay)})
+                    </b>
+                  </div>
+                  <div>
+                    <span>TAB 05 BUYBACK Δ TAO / DAY</span>
+                    <b className={noBuybackComparison.deltaTotalTaoPerDay >= 0 ? "is-tab5-pos" : "is-tab5-neg"}>
+                      {compactSignedTao(noBuybackComparison.deltaTotalTaoPerDay)}
+                    </b>
+                  </div>
+                </>
+              )}
               <div><span>GROSS CHAIN BUY / DAY</span><b>{compactTao(chainBuyTaoPerDay)}</b></div>
               <div><span>MINER LIQUIDATION / DAY</span><b>{compactLiquidationTao(minerLiquidationTaoPerDay)}</b></div>
               <div><span>GROSS CHAIN BUY VALUE / DAY</span><b>{compactUnsignedUsd(chainBuyUsdPerDay)}</b></div>

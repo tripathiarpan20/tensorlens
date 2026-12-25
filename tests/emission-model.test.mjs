@@ -6,6 +6,7 @@ import {
   alphaForRootProportion,
   analyzeBuybackBurnCurve,
   applyAlphaPriceScenario,
+  applyInstantBuybackToSubnets,
   buildEmissionWeightPreset,
   buildSimulationNetwork,
   calculateCreditedFlowAfterDays,
@@ -1676,4 +1677,28 @@ test("analyzeBuybackBurnCurve matches exact V509 pipeline on Day 0, converts USD
   assert.equal(disabledRes.selectedPoint.cumulativeGainTao, 0);
   assert.equal(disabledRes.selectedPoint.netGainTao, -500);
   assert.equal(disabledRes.selectedPoint.paybackDays, null);
+
+  // applyInstantBuybackToSubnets leaves subnets untouched at 0 TAO and matches Day 0 of analyzeBuybackBurnCurve for X > 0.
+  assert.equal(applyInstantBuybackToSubnets(SUBNETS, 1, 0), SUBNETS);
+  const perturbedFlowOnly = applyInstantBuybackToSubnets(SUBNETS, 1, 500, { priceMode: "flow-only", maturityLambda: 1 });
+  const perturbedSn1 = perturbedFlowOnly.find((s) => s.netuid === 1);
+  assert.ok(perturbedSn1);
+  assert.equal(perturbedSn1.spotPrice, sn1.spotPrice);
+  assert.equal(perturbedSn1.totalTao, sn1.totalTao + 500);
+  const perturbedPass = calculateSubnetGatePassThrough(perturbedFlowOnly, gateBar, 3, 1, 0, flowOptions);
+  assert.equal(perturbedPass.flowRank, sn1Curve.selectedPoint.day0FlowRank);
+  assert.ok(Math.abs(perturbedPass.emissionShare - sn1Curve.selectedPoint.day0EmissionShare) < 1e-12);
+  // Peers remain unchanged
+  assert.deepEqual(perturbedFlowOnly.find((s) => s.netuid === 51), SUBNETS.find((s) => s.netuid === 51));
+
+  // In amm-and-ema mode, applyInstantBuybackToSubnets lifts spotPrice to postSpotPrice (unless applySpotPrice is false).
+  const perturbedAmm = applyInstantBuybackToSubnets(SUBNETS, 1, 500, { priceMode: "amm-and-ema", maturityLambda: 1 });
+  const ammSn1 = perturbedAmm.find((s) => s.netuid === 1);
+  assert.ok(ammSn1 && Math.abs(ammSn1.spotPrice - sn1Amm.selectedPoint.postSpotPrice) < 1e-12);
+  const perturbedAmmKeepSpot = applyInstantBuybackToSubnets(SUBNETS, 1, 500, {
+    priceMode: "amm-and-ema",
+    maturityLambda: 1,
+    applySpotPrice: false,
+  });
+  assert.equal(perturbedAmmKeepSpot.find((s) => s.netuid === 1)?.spotPrice, sn1.spotPrice);
 });
