@@ -1890,7 +1890,7 @@ export default function Home() {
   const [flowRankOverride, setFlowRankOverride] = useState<number | null>(null);
   const [pendingPctOverride, setPendingPctOverride] = useState<number | null>(null);
   const [buybackHorizonDays, setBuybackHorizonDays] = useState(180);
-  const [buybackPriceMode, setBuybackPriceMode] = useState<BuybackPriceMode>("flow-only");
+  const [buybackPriceMode, setBuybackPriceMode] = useState<BuybackPriceMode>("amm-and-ema");
   const [buybackPnlBasis, setBuybackPnlBasis] = useState<BuybackPnlBasis>("total-tao");
   const [buybackChartMode, setBuybackChartMode] = useState<BuybackChartMode>("curve");
   const [buybackAmountTao, setBuybackAmountTao] = useState(0);
@@ -2504,6 +2504,7 @@ export default function Home() {
       return {
         flowRank: prePass.flowRank,
         emissionShare: preShare,
+        preSpotPrice: preSpot,
         totalTaoPerDay: preTotalTaoPerDay,
         netBuyTaoPerDay: preNetBuyTaoPerDay,
         minerLiquidationTaoPerDay: preMinerLiq.minerTao * BLOCKS_PER_DAY,
@@ -2523,7 +2524,7 @@ export default function Home() {
   }, [clearTaoShareScenario]);
   const resetBuybackAssumptions = useCallback(() => {
     setBuybackHorizonDays(180);
-    setBuybackPriceMode("flow-only");
+    setBuybackPriceMode("amm-and-ema");
     setBuybackPnlBasis("total-tao");
     setBuybackChartMode("curve");
     setBuybackAmountTao(0);
@@ -6794,7 +6795,12 @@ export default function Home() {
           <div className="model-clarifier is-buyback-active" role="status" aria-live="polite">
             <strong>TAB 05 BUYBACK &amp; BURN ACTIVE</strong>
             <span>
-              Values below reflect an instantaneous <strong>+{compactTao(buybackAmountTao)} ({compactUnsignedUsd(buybackAmountTao * taoUsdRate)})</strong> owner buyback &amp; burn from Tab 05 with V509 Flow Gate ON (Rank {noBuybackComparison.flowRank !== null ? `#${noBuybackComparison.flowRank}` : "—"} → {gatePassInfo.flowRank !== null ? `#${gatePassInfo.flowRank}` : "—"} · TAO emission {compactSignedTao(noBuybackComparison.deltaTotalTaoPerDay)}/d · Net pressure {compactSignedTao(noBuybackComparison.deltaNetBuyTaoPerDay)}/d / {compactUsd(noBuybackComparison.deltaNetBuyUsdPerDay)}/d vs 0 τ burn{buybackPriceMode === "amm-and-ema" && !(priceEnabled && validTargetPrice) ? ` · AMM spot ${selectedSubnet.spotPrice.toFixed(5)} τ` : ""}).
+              Values below reflect an instantaneous <strong>+{compactTao(buybackAmountTao)} ({compactUnsignedUsd(buybackAmountTao * taoUsdRate)})</strong> owner buyback &amp; burn from Tab 05 with V509 Flow Gate ON (Rank {noBuybackComparison.flowRank !== null ? `#${noBuybackComparison.flowRank}` : "—"} → {gatePassInfo.flowRank !== null ? `#${gatePassInfo.flowRank}` : "—"} · TAO emission {compactSignedTao(noBuybackComparison.deltaTotalTaoPerDay)}/d · Net pressure {compactSignedTao(noBuybackComparison.deltaNetBuyTaoPerDay)}/d / {compactUsd(noBuybackComparison.deltaNetBuyUsdPerDay)}/d vs 0 τ burn).{" "}
+              {buybackPriceMode === "amm-and-ema"
+                ? priceEnabled && validTargetPrice
+                  ? <>Spot α price uses your manual Target Alpha Price override ({selectedSubnet.spotPrice.toFixed(5)} τ); EMA remains Day-0 (on-chain EMA converges gradually over weeks).</>
+                  : <><strong>AMM spot lifted</strong> ({noBuybackComparison.preSpotPrice.toFixed(5)} → {selectedSubnet.spotPrice.toFixed(5)} τ, raising miner sell by {compactSignedTao(noBuybackComparison.deltaMinerLiqTaoPerDay)}/d &amp; LP cap), while <strong>EMA stays at Day-0</strong> ({selectedSubnet.emaPrice.toFixed(5)} τ — on-chain EMA converges gradually over weeks, not instantaneously).</>
+                : <><strong>Spot &amp; EMA held fixed</strong> (Flow-Only mode — no AMM spot lift applied to miner sell or LP cap; switch Tab 05 to + AMM &amp; EMA Lift to include spontaneous spot impact).</>}
             </span>
             <div className="clarifier-actions">
               <button type="button" className="clarifier-btn" onClick={() => openWorkspaceTab("buyback")}>
@@ -6900,6 +6906,14 @@ export default function Home() {
                       {compactSignedTao(noBuybackComparison.deltaTotalTaoPerDay)}
                     </b>
                   </div>
+                  {Math.abs(noBuybackComparison.deltaMinerLiqTaoPerDay) > 1e-4 && (
+                    <div>
+                      <span>TAB 05 AMM Δ MINER SELL / DAY</span>
+                      <b className="is-tab5-neg">
+                        {compactSignedTao(-noBuybackComparison.deltaMinerLiqTaoPerDay)}
+                      </b>
+                    </div>
+                  )}
                 </>
               )}
               <div><span>GROSS CHAIN BUY / DAY</span><b>{compactTao(chainBuyTaoPerDay)}</b></div>

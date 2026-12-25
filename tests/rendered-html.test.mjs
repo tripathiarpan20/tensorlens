@@ -152,6 +152,8 @@ test("ships finished metadata, data, and social preview", async () => {
   assert.match(page, /analyzeBuybackBurnCurve/);
   assert.match(page, /applyInstantBuybackToSubnets/);
   assert.match(page, /TAB 05 BUYBACK &amp; BURN ACTIVE/);
+  assert.match(page, /AMM spot lifted/);
+  assert.match(page, /EMA stays at Day-0/);
   assert.match(page, /Subnet Gamma pool status/);
   assert.match(page, /split-val-breakdown/);
   assert.match(page, /unchanged by validator slider \(0 τ Δ\)/);
