@@ -42,6 +42,9 @@ test("server-renders the Tensor Lens emissions dashboard", async () => {
   assert.match(html, /Conviction Locks/);
   assert.match(html, /id="tab-gamma"/);
   assert.match(html, /Gamma Pool/);
+  assert.match(html, /id="tab-buyback"/);
+  assert.match(html, /Buyback &amp; Burn ROI/);
+  assert.match(html, /Instant burn X τ\/USD/);
   assert.match(html, /18% takeover bar/);
   assert.match(html, /isometric height mesh/i);
   assert.match(html, /SHIFT \+ DRAG.*MOVE/i);
@@ -145,6 +148,8 @@ test("ships finished metadata, data, and social preview", async () => {
   assert.match(page, /\/api\/taostats\/gamma/);
   assert.match(page, /\/api\/finney\/flow/);
   assert.match(page, /calculateIncomingGammaBuys/);
+  assert.match(page, /BuybackBurnCanvas/);
+  assert.match(page, /analyzeBuybackBurnCurve/);
   assert.match(page, /Subnet Gamma pool status/);
   assert.match(page, /split-val-breakdown/);
   assert.match(page, /unchanged by validator slider \(0 τ Δ\)/);

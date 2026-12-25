@@ -29,6 +29,7 @@ export type SubnetPoint = {
   alphaInPool?: number;
   protocolAlpha?: number;
   creditedFlowTao?: number;
+  pendingFlowTao?: number;
   pendingFlowFraction?: number;
   flowFromReplay?: boolean;
 };
