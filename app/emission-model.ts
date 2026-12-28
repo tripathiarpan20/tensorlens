@@ -600,6 +600,7 @@ export type FlowGateOptions = {
   flowGateMidpoint?: number;
   flowGateTemperature?: number;
   maturityLambda?: number;
+  liquidityKTao?: number;
   flowRankMode?: FlowRankMode;
   selectedFlowRankOverride?: number | null;
   selectedPendingFractionOverride?: number | null;
@@ -628,10 +629,20 @@ export function resolveSubnetFlowInputs(
   return { creditedTao, pendingFraction, flowFromReplay };
 }
 
+// Spec 603 Stage-1 pool-depth emission ramp factor: tau / (tau + K) when K > 0 (0 if tau == 0).
+export function calculateLiquidityRampFactor(poolTao: number, liquidityKTao = 0) {
+  const safeK = Math.max(0, Number.isFinite(liquidityKTao) ? liquidityKTao : 0);
+  if (safeK <= 0) return 1;
+  const safePool = Math.max(0, Number.isFinite(poolTao) ? poolTao : 0);
+  if (safePool <= 0) return 0;
+  return safePool / (safePool + safeK);
+}
+
 export function resolveMaturedPrice(
-  subnet: Pick<SubnetPoint, "netuid" | "emaPrice" | "creditedFlowTao" | "pendingFlowFraction" | "flowFromReplay">,
+  subnet: Pick<SubnetPoint, "netuid" | "emaPrice" | "creditedFlowTao" | "pendingFlowFraction" | "flowFromReplay"> & { totalTao?: number },
   maturityLambda = 0,
   pendingFractionOverride?: number | null,
+  liquidityKTao = 0,
 ) {
   const movingPrice = Math.max(0, Number.isFinite(subnet.emaPrice) ? subnet.emaPrice : 0);
   const lambda = clamp(Number.isFinite(maturityLambda) ? maturityLambda : 0, 0, 1);
@@ -639,12 +650,14 @@ export function resolveMaturedPrice(
   const pendingFraction = typeof pendingFractionOverride === "number" && Number.isFinite(pendingFractionOverride)
     ? clamp(pendingFractionOverride, 0, 1)
     : flow.pendingFraction;
-  const maturedPrice = lambda > 0
-    ? movingPrice * Math.max(0, 1 - lambda * pendingFraction)
-    : movingPrice;
+  const maturityFactor = lambda > 0 ? Math.max(0, 1 - lambda * pendingFraction) : 1;
+  const liquidityFactor = calculateLiquidityRampFactor(subnet.totalTao ?? 0, liquidityKTao);
+  const maturedPrice = movingPrice * maturityFactor * liquidityFactor;
   return {
     movingPrice,
     pendingFraction,
+    maturityFactor,
+    liquidityFactor,
     maturedPrice,
     creditedTao: flow.creditedTao,
     flowFromReplay: flow.flowFromReplay,
@@ -702,6 +715,10 @@ function evaluateEmissionPipeline(
     0,
     1,
   );
+  const liquidityKTao = Math.max(
+    0,
+    Number.isFinite(flowOptions?.liquidityKTao) ? flowOptions!.liquidityKTao! : 0,
+  );
   const flowRankMode: FlowRankMode = flowOptions?.flowRankMode ?? "v600-sqrt-pool";
   const flowMidpoint = Math.max(
     1,
@@ -720,7 +737,7 @@ function evaluateEmissionPipeline(
     const pendingOverride = subnet.netuid === selectedNetuid
       ? flowOptions?.selectedPendingFractionOverride
       : null;
-    const resolved = resolveMaturedPrice(subnet, maturityLambda, pendingOverride);
+    const resolved = resolveMaturedPrice(subnet, maturityLambda, pendingOverride, liquidityKTao);
     const rankingScore = calculateFlowRankingScore(resolved.creditedTao, subnet.totalTao, flowRankMode);
     return {
       subnet,
@@ -927,6 +944,8 @@ export function calculateSubnetGatePassThrough(
       burnAdjustedShare: 0,
       gatePassThrough: 0,
       maturedPrice: 0,
+      maturityFactor: 1,
+      liquidityFactor: 1,
       pendingFraction: 0,
       priceGatePassThrough: 0,
       flowRank: null,
@@ -945,6 +964,8 @@ export function calculateSubnetGatePassThrough(
     burnAdjustedShare: target.priceShare,
     gatePassThrough: target.priceGate,
     maturedPrice: target.maturedPrice,
+    maturityFactor: target.maturityFactor,
+    liquidityFactor: target.liquidityFactor,
     pendingFraction: target.pendingFraction,
     priceGatePassThrough: target.priceGate,
     flowRank: target.flowRank,
@@ -959,12 +980,13 @@ export function calculateSubnetGatePassThrough(
 }
 
 export function deriveRankGateBar(
-  subnets: Pick<SubnetPoint, "netuid" | "emaPrice" | "creditedFlowTao" | "pendingFlowFraction" | "flowFromReplay">[],
+  subnets: Array<Pick<SubnetPoint, "netuid" | "emaPrice" | "creditedFlowTao" | "pendingFlowFraction" | "flowFromReplay"> & { totalTao?: number }>,
   rank: number,
   maturityLambda = 0,
+  liquidityKTao = 0,
 ) {
-  // Release 505+: theta is selected from (matured) EMA-price demand shares without (1 - MinerBurned).
-  const matured = subnets.map((subnet) => resolveMaturedPrice(subnet, maturityLambda).maturedPrice);
+  // Release 505+: theta is selected from Stage-1 effective EMA-price demand shares without (1 - MinerBurned).
+  const matured = subnets.map((subnet) => resolveMaturedPrice(subnet, maturityLambda, null, liquidityKTao).maturedPrice);
   const total = matured.reduce((sum, price) => sum + price, 0);
   if (total <= 0 || rank <= 0) return 0;
   const positiveShares = matured
@@ -2795,6 +2817,7 @@ export type BuybackBurnAnalysis = {
   flowGateMidpoint: number;
   flowGateTemperature: number;
   maturityLambda: number;
+  liquidityKTao: number;
   taoUsdRate: number;
   rank1ThresholdTao: number | null;
   autoMaxTao: number;
@@ -2828,6 +2851,7 @@ type BuybackEvaluatorContext = {
   flowMidpoint: number;
   flowTemperature: number;
   maturityLambda: number;
+  liquidityKTao: number;
   flowRankMode: FlowRankMode;
   flowGateLookup: number[];
   blockEmissionTao: number;
@@ -3012,9 +3036,13 @@ function buildBuybackEvaluatorContext(params: {
     0,
     1,
   );
+  const liquidityKTao = Math.max(
+    0,
+    Number.isFinite(params.flowOptions?.liquidityKTao) ? params.flowOptions!.liquidityKTao! : 0,
+  );
   const flowRankMode: FlowRankMode = params.flowOptions?.flowRankMode ?? "v600-sqrt-pool";
 
-  const selectedResolved = resolveMaturedPrice(selected, maturityLambda);
+  const selectedResolved = resolveMaturedPrice(selected, maturityLambda, null, liquidityKTao);
   const selectedPendingTao = typeof selected.pendingFlowTao === "number" && Number.isFinite(selected.pendingFlowTao)
     ? Math.max(0, selected.pendingFlowTao)
     : selectedResolved.pendingFraction * Math.max(0, selected.totalTao);
@@ -3023,7 +3051,7 @@ function buildBuybackEvaluatorContext(params: {
   let otherMaturedTotal = 0;
   for (const subnet of params.subnets) {
     if (subnet.netuid === selected.netuid) continue;
-    const resolved = resolveMaturedPrice(subnet, maturityLambda);
+    const resolved = resolveMaturedPrice(subnet, maturityLambda, null, liquidityKTao);
     otherMaturedTotal += resolved.maturedPrice;
     if (subnet.emissionEnabled && resolved.maturedPrice > 0) {
       rankedPeers.push({
@@ -3064,6 +3092,7 @@ function buildBuybackEvaluatorContext(params: {
       flowGateMidpoint: flowMidpoint,
       flowGateTemperature: flowTemperature,
       maturityLambda,
+      liquidityKTao,
       flowRankMode,
     },
   );
@@ -3115,6 +3144,7 @@ function buildBuybackEvaluatorContext(params: {
     flowMidpoint,
     flowTemperature,
     maturityLambda,
+    liquidityKTao,
     flowRankMode,
     flowGateLookup,
     blockEmissionTao,
@@ -3196,12 +3226,14 @@ function evaluateBuybackPointWithContext(
     };
   }
 
-  // Burning alpha releases its pending credit immediately; pre-existing pending TAO dilutes over larger pool.
+  // Burning alpha releases its pending credit immediately; pre-existing pending TAO dilutes over larger pool,
+  // and under spec 603 the pool-depth ramp lifts to postPoolTao / (postPoolTao + K).
   const pendingFractionAfter = safeX <= 0
     ? ctx.selectedPendingFraction
     : postPoolTao > 0
       ? clamp(ctx.selectedPendingTao / postPoolTao, 0, 1)
       : ctx.selectedPendingFraction;
+  const liquidityFactorAfter = calculateLiquidityRampFactor(postPoolTao, ctx.liquidityKTao);
 
   const spotPriceForRouting = priceMode === "amm-and-ema" ? amm.postSpotPrice : ctx.selected.spotPrice;
   const deltaCappedSpot = priceMode === "amm-and-ema"
@@ -3213,7 +3245,7 @@ function evaluateBuybackPointWithContext(
   const staticTables = priceMode === "flow-only" || deltaCappedSpot <= 1e-12
     ? buildRankedPeerTables(
       ctx,
-      Math.max(0, ctx.selected.emaPrice) * Math.max(0, 1 - ctx.maturityLambda * pendingFractionAfter),
+      Math.max(0, ctx.selected.emaPrice) * Math.max(0, 1 - ctx.maturityLambda * pendingFractionAfter) * liquidityFactorAfter,
     )
     : null;
 
@@ -3252,7 +3284,7 @@ function evaluateBuybackPointWithContext(
           emissionShare = gatedTotal > 0 ? selectedCombined / gatedTotal : 0;
         }
       } else {
-        const maturedPriceT = emaPriceT * Math.max(0, 1 - ctx.maturityLambda * pendingFractionAfter);
+        const maturedPriceT = emaPriceT * Math.max(0, 1 - ctx.maturityLambda * pendingFractionAfter) * liquidityFactorAfter;
         const evaluated = evalDynamicDayEmission(ctx, maturedPriceT, score);
         flowRank = evaluated.flowRank;
         flowGatePassThrough = evaluated.flowGatePassThrough;
@@ -3385,7 +3417,9 @@ export function analyzeBuybackBurnCurve(params: {
   const sampleCount = Math.max(24, Math.min(120, Math.round(params.sampleCount ?? 64)));
 
   // Determine exact TAO thresholds to overtake key peer ranks at Day 0.
-  const baseMatured = Math.max(0, ctx.selected.emaPrice) * Math.max(0, 1 - ctx.maturityLambda * ctx.selectedPendingFraction);
+  const baseMatured = Math.max(0, ctx.selected.emaPrice)
+    * Math.max(0, 1 - ctx.maturityLambda * ctx.selectedPendingFraction)
+    * calculateLiquidityRampFactor(ctx.baseline.poolTao, ctx.liquidityKTao);
   const baseTables = buildRankedPeerTables(ctx, baseMatured);
   const rankThresholdFor = (targetRank: number): number | null => {
     if (!ctx.selected.emissionEnabled || baseTables.selectedPriceWeight <= 0) return null;
@@ -3602,6 +3636,7 @@ export function analyzeBuybackBurnCurve(params: {
     flowGateMidpoint: ctx.flowMidpoint,
     flowGateTemperature: ctx.flowTemperature,
     maturityLambda: ctx.maturityLambda,
+    liquidityKTao: ctx.liquidityKTao,
     taoUsdRate: ctx.taoUsdRate,
     rank1ThresholdTao,
     autoMaxTao,

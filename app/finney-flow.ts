@@ -1,4 +1,4 @@
-// Live Finney on-chain V509/V600 credited-flow decoder (zero dependencies, Cloudflare Worker compatible).
+// Live Finney on-chain V509–V603 credited-flow decoder (zero dependencies, Cloudflare Worker compatible).
 // Mirrors pallets/subtensor/src/coinbase/credited_flow.rs and subnet_emissions.rs.
 
 export const FINNEY_RPC_URL = "https://entrypoint-finney.opentensor.ai:443";
@@ -16,6 +16,7 @@ export type FinneyFlowEntry = {
   pendingFraction: number;
   rawNetTao: number;
   unmaturedTao: number;
+  coversTao?: number;
 };
 
 export type FinneyFlowSnapshot = {
@@ -25,6 +26,7 @@ export type FinneyFlowSnapshot = {
   flowGateEnabled: boolean;
   priceGateEnabled: boolean;
   maturityLambda: number;
+  liquidityKTao: number;
   flowGateTemperature: number;
   emissionBarRank: number;
   flowDecayRate: number;
@@ -226,7 +228,9 @@ export function projectFinneySubnetFlow(params: {
   const taoBytes = hexToBytes(subnetTaoHex);
   const poolTaoRao = taoBytes && taoBytes.length >= 8 ? Number(readU64LE(taoBytes, 0)) : 0;
 
-  const unmaturedTotalRao = withheldRao + coversRao;
+  // Spec 603 (credited_flow.rs): short covers restore R immediately and no longer enter
+  // reported U (`u = aggregate.withheld`); `covers` only counts toward the short OI cap.
+  const unmaturedTotalRao = withheldRao;
   const creditedRao = decayedNetRao - unmaturedTotalRao;
   // Mirrors subnet_emissions.rs Stage 1: u = unmatured_liquid + pending_initial_funding; ratio = min(u, tau) / tau.
   const pendingPriceRao = withheldRao + initialFundingRao;
@@ -242,6 +246,7 @@ export function projectFinneySubnetFlow(params: {
     pendingFraction,
     rawNetTao: decayedNetRao / RAO_PER_TAO,
     unmaturedTao: unmaturedTotalRao / RAO_PER_TAO,
+    coversTao: coversRao / RAO_PER_TAO,
   };
 }
 
@@ -310,6 +315,7 @@ export async function fetchLiveFinneyFlow(rpcUrl = FINNEY_RPC_URL): Promise<Finn
     "FlowGateEnabled",
     "PriceGateEnabled",
     "FlowPriceMaturityLambda",
+    "FlowPriceLiquidityK",
     "FlowGateTemperature",
     "EmissionBarRank",
     "FlowDecayRate",
@@ -348,6 +354,12 @@ export async function fetchLiveFinneyFlow(rpcUrl = FINNEY_RPC_URL): Promise<Finn
   const lambdaBytes = hexToBytes(getScalar("FlowPriceMaturityLambda"));
   const maturityLambda = lambdaBytes && lambdaBytes.length >= 16
     ? Math.min(1, Math.max(0, decodeU64F64(lambdaBytes, 0)))
+    : 0;
+
+  // Spec 603: FlowPriceLiquidityK is a u64 in rao TAO (0 when unset/dormant).
+  const liquidityKBytes = hexToBytes(getScalar("FlowPriceLiquidityK"));
+  const liquidityKTao = liquidityKBytes && liquidityKBytes.length >= 8
+    ? Math.max(0, Number(readU64LE(liquidityKBytes, 0)) / RAO_PER_TAO)
     : 0;
 
   const tempBytes = hexToBytes(getScalar("FlowGateTemperature"));
@@ -402,6 +414,7 @@ export async function fetchLiveFinneyFlow(rpcUrl = FINNEY_RPC_URL): Promise<Finn
     flowGateEnabled,
     priceGateEnabled,
     maturityLambda,
+    liquidityKTao,
     flowGateTemperature,
     emissionBarRank,
     flowDecayRate,

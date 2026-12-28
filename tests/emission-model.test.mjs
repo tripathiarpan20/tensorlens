@@ -18,6 +18,7 @@ import {
   calculateGrossAllocationGapUsd,
   calculateIncomingGammaBuys,
   calculateLegacyPre505TaoShare,
+  calculateLiquidityRampFactor,
   calculateMinerLiquidation,
   calculateRootBaselineShare,
   calculateSubnetGatePassThrough,
@@ -1701,4 +1702,89 @@ test("analyzeBuybackBurnCurve matches exact V509 pipeline on Day 0, converts USD
     applySpotPrice: false,
   });
   assert.equal(perturbedAmmKeepSpot.find((s) => s.netuid === 1)?.spotPrice, sn1.spotPrice);
+});
+
+test("v603 FlowPriceLiquidityK pool-depth ramp scales Stage 1, preserves flash-buy resistance, and syncs with Tab 05 buybacks", () => {
+  // Exact factor checks matching subnet_emissions.rs::effective_price_factor.
+  assert.equal(calculateLiquidityRampFactor(0, 0), 1);
+  assert.equal(calculateLiquidityRampFactor(1000, 0), 1);
+  assert.equal(calculateLiquidityRampFactor(0, 1000), 0);
+  assert.equal(calculateLiquidityRampFactor(1000, 1000), 0.5);
+  assert.ok(Math.abs(calculateLiquidityRampFactor(9000, 1000) - 0.9) < 1e-12);
+
+  // Flash-buy resistance when lambda = 1 and K = 1000:
+  // adding equal delta to pool TAO and unmatured U leaves (tau - U) fixed while growing (tau + K).
+  const beforeFlash = resolveMaturedPrice(
+    { netuid: 10, emaPrice: 0.1, totalTao: 1000, creditedFlowTao: 0, pendingFlowFraction: 200 / 1000, flowFromReplay: false },
+    1,
+    null,
+    1000,
+  );
+  const afterFlash = resolveMaturedPrice(
+    { netuid: 10, emaPrice: 0.1, totalTao: 1500, creditedFlowTao: 0, pendingFlowFraction: 700 / 1500, flowFromReplay: false },
+    1,
+    null,
+    1000,
+  );
+  // (1000 - 200)/(1000 + 1000) = 0.4 => 0.04; (1500 - 700)/(1500 + 1000) = 0.32 => 0.032
+  assert.ok(Math.abs(beforeFlash.maturedPrice - 0.04) < 1e-12);
+  assert.ok(Math.abs(afterFlash.maturedPrice - 0.032) < 1e-12);
+  assert.ok(afterFlash.maturedPrice < beforeFlash.maturedPrice);
+
+  // Shallow pools lose share to deep pools when K = 1000 vs K = 0.
+  const shallow = {
+    netuid: 1, name: "Shallow", spotPrice: 0.05, emaPrice: 0.05, totalTao: 500, totalAlpha: 100_000,
+    rootProportion: 0.5, emissionEnabled: true, minerBurned: 0, emaFromReference: false,
+    creditedFlowTao: 0, pendingFlowFraction: 0, flowFromReplay: false,
+  };
+  const deep = {
+    netuid: 2, name: "Deep", spotPrice: 0.05, emaPrice: 0.05, totalTao: 20_000, totalAlpha: 100_000,
+    rootProportion: 0.5, emissionEnabled: true, minerBurned: 0, emaFromReference: false,
+    creditedFlowTao: 0, pendingFlowFraction: 0, flowFromReplay: false,
+  };
+  const pair = [shallow, deep];
+  const shareNoK = calculateTaoShare(pair, 0, 3, 1, 0, { priceGateEnabled: false, flowGateEnabled: false, maturityLambda: 1, liquidityKTao: 0 });
+  const shareWithK = calculateTaoShare(pair, 0, 3, 1, 0, { priceGateEnabled: false, flowGateEnabled: false, maturityLambda: 1, liquidityKTao: 1000 });
+  assert.ok(Math.abs(shareNoK - 0.5) < 1e-12);
+  // Shallow factor = 500/1500 = 1/3; Deep factor = 20000/21000 = 20/21.
+  const expectedShallowShare = (1 / 3) / (1 / 3 + 20 / 21);
+  assert.ok(Math.abs(shareWithK - expectedShallowShare) < 1e-12);
+
+  // Tab 05 buyback-and-burn with K = 1000 matches brute-force Day 0 pipeline to machine precision,
+  // and lifts Stage-1 liquidityFactor because burning increases pool depth without adding U.
+  const kGateBar = deriveRankGateBar(SUBNETS, 48, 1, 1000);
+  const kFlowOpts = {
+    priceGateEnabled: true,
+    flowGateEnabled: true,
+    flowGateMidpoint: 48,
+    flowGateTemperature: 50,
+    maturityLambda: 1,
+    liquidityKTao: 1000,
+    flowRankMode: "v600-sqrt-pool",
+  };
+  const sn7 = SUBNETS.find((s) => s.netuid === 7);
+  assert.ok(sn7);
+  const curveWithK = analyzeBuybackBurnCurve({
+    subnets: SUBNETS,
+    selectedNetuid: 7,
+    gateBar: kGateBar,
+    gateExponent: 3,
+    taoUsdRate: TAO_USD,
+    horizonDays: 90,
+    priceMode: "flow-only",
+    pnlBasis: "total-tao",
+    selectedBuybackTao: 500,
+    maxBuybackTao: 2000,
+    flowOptions: kFlowOpts,
+  });
+  assert.ok(curveWithK);
+  assert.equal(curveWithK.liquidityKTao, 1000);
+  const perturbed = applyInstantBuybackToSubnets(SUBNETS, 7, 500, { priceMode: "flow-only", maturityLambda: 1 });
+  const bruteDay0 = calculateSubnetGatePassThrough(perturbed, kGateBar, 3, 7, 0, kFlowOpts);
+  assert.equal(curveWithK.selectedPoint.day0FlowRank, bruteDay0.flowRank);
+  assert.ok(Math.abs(curveWithK.selectedPoint.day0EmissionShare - bruteDay0.emissionShare) < 1e-12);
+  assert.ok(
+    bruteDay0.liquidityFactor > calculateLiquidityRampFactor(sn7.totalTao, 1000),
+    "burning X TAO lifts pool depth without adding unmatured U, raising liquidityFactor",
+  );
 });

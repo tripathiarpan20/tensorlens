@@ -45,11 +45,12 @@ export const MINER_FRACTION = 0.41;
 export const GATE_RANK = 48;
 export const GATE_BAR = 0.005747271539746091;
 export const GATE_EXPONENT = 3;
-// Release 509 active Flow Gate defaults (always enabled in Tensor Lens).
+// Release 509–603 Flow Gate & Stage-1 defaults (matching live Finney v603 mainnet).
 export const FLOW_GATE_DEFAULT_ENABLED = true;
 export const FLOW_GATE_DEFAULT_TEMPERATURE = 50;
 export const FLOW_GATE_DEFAULT_MIDPOINT = 48;
 export const FLOW_MATURITY_DEFAULT_LAMBDA = 1;
+export const FLOW_PRICE_LIQUIDITY_K_DEFAULT = 1000;
 export const FLOW_REPLAY_CAPTURE = "2026-12-20";
 export const FLOW_REPLAY_BLOCK = 9764032;
 

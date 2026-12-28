@@ -58,7 +58,8 @@ test("server-renders the Tensor Lens emissions dashboard", async () => {
   assert.match(html, /MINER EMISSION SHARE/i);
   assert.match(html, /Rank 48.*midpoint/i);
   assert.match(html, /Release 505/i);
-  assert.match(html, /RELEASE 505–509/i);
+  assert.match(html, /RELEASE 505–603/i);
+  assert.match(html, /K = 1,000 τ/);
   assert.match(html, /Live Finney · Price Gate only/i);
   assert.match(html, /Live \(Price Gate\)/);
   assert.match(html, /Preview V509 Flow Gate/);
@@ -139,6 +140,7 @@ test("ships finished metadata, data, and social preview", async () => {
   assert.match(page, /assumes α price remains constant at/);
   assert.match(page, /Pool liquidity tax \(v508\)/);
   assert.match(page, /PoolLiquidityTaxBps/);
+  assert.match(page, /FlowPriceLiquidityK/);
   assert.match(page, /target-alpha-rank/);
   assert.match(page, /deriveTargetPriceForAlphaRank/);
   assert.match(page, /deriveEmissionRanks/);
