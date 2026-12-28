@@ -37,22 +37,25 @@ cap under Bittensor Release 505.
 
 ## Model invariants
 
-- Under Bittensor Release 505–509, `MinerBurned` (UID 0 / owner-hotkey burn) no
+- Under Bittensor Release 505–603, `MinerBurned` (UID 0 / owner-hotkey burn) no
   longer scales inter-subnet TAO emission shares (pre-v505 it scaled demand by
   `1 - MinerBurned`). Keep Miner burn and TAO emission decoupled: miner burn
   reduces miner alpha liquidation only, while the TAO emission slider stays
   grayed out / locked to the EMA-driven share by default and unlocks only when
   the user checks `Model hypothetical TAO emission jump`.
-- Maintain the documented Release 505–509 normalization order: matured EMA
-  price (`1 - λ * min(pending/pool, 1)`), Hill price gate
-  (`PriceGateEnabled = true`, midpoint `EmissionBarRank = 48`), credited-flow
-  rank sigmoid (`FlowGateEnabled`, `T = 50` when previewed), then enabled-subnet
-  redistribution (no `(1 - MinerBurned)` step). Default the UI to live Finney
-  chain state (`FlowGateEnabled = false`, live `FlowPriceMaturityLambda = 1.0`,
-  matching TaoStats & Taoswap) while fetching live forward-only flow
-  accumulators from Finney public RPC (`/api/finney/flow`) and providing a
-  `Live (Price Gate) / Preview V509 Flow Gate` switch to model post-activation
-  TaoFlow V2.
+- Maintain the documented Release 505–603 normalization order: Stage 1 effective
+  EMA price (`(1 - λ * min(pending/pool, 1)) * (pool / (pool + K))` when `K > 0`,
+  with `0` at `pool = 0`), Hill price gate (`PriceGateEnabled = true`, midpoint
+  `EmissionBarRank = 48`), credited-flow rank sigmoid (`FlowGateEnabled`,
+  `T = 50` when previewed, ranked by `credited_tao ÷ √pool_tao` under v600+),
+  then enabled-subnet redistribution (no `(1 - MinerBurned)` step). Under v603,
+  short covers restore `R` immediately so reported `U` uses `withheld` only
+  (excluding `FlowUnmatured.covers`). Default the UI to live Finney chain state
+  (`FlowGateEnabled = false`, live `FlowPriceMaturityLambda = 1.0`, live
+  `FlowPriceLiquidityK = 1,000 TAO`, matching TaoStats & Taoswap) while fetching
+  live forward-only flow accumulators from Finney public RPC (`/api/finney/flow`)
+  and providing a `Live (Price Gate) / Preview V509 Flow Gate` switch to model
+  post-activation TaoFlow V2.
 - Release 505 lifted the pre-v505 33% minimum miner emission floor and 33%
   combined burn+recycle cap; owner (`<= 33%`, `>= 18%` leased), validator
   (`<= 50%` and strictly `> root_baseline_share`), gamma (`<= 10%` per target),

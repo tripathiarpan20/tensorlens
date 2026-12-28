@@ -6,6 +6,7 @@ import {
   decodeU64F64,
   hexToBytes,
   projectFinneySubnetFlow,
+  readU64LE,
   substrateStorageKey,
 } from "../app/finney-flow.ts";
 
@@ -22,13 +23,25 @@ test("substrateStorageKey computes exact SubtensorModule twox128 prefixes", () =
     substrateStorageKey("SubtensorModule", "EmissionBarRank"),
     "0x658faa385070e074c85bf6b568cf0555d33bd686290d014475513443305882be",
   );
+  assert.equal(
+    substrateStorageKey("SubtensorModule", "FlowPriceLiquidityK").length,
+    66,
+  );
+  assert.ok(
+    substrateStorageKey("SubtensorModule", "FlowPriceLiquidityK").startsWith("0x658faa385070e074c85bf6b568cf0555"),
+  );
 });
 
-test("SCALE decoders handle signed i128, U64F64, and checkpoints accurately", () => {
+test("SCALE decoders handle signed i128, U64F64, u64 K, and checkpoints accurately", () => {
   // 1.0 in U64F64 (live Finney FlowPriceMaturityLambda)
   const oneBytes = hexToBytes("0x00000000000000000100000000000000");
   assert.ok(oneBytes);
   assert.equal(decodeU64F64(oneBytes), 1);
+
+  // 1,000 TAO in u64 LE rao (live Finney v603 FlowPriceLiquidityK = 1_000_000_000_000)
+  const kBytes = hexToBytes("0x0010a5d4e8000000");
+  assert.ok(kBytes);
+  assert.equal(Number(readU64LE(kBytes)) / 1e9, 1000);
 
   // Negative signed i128 RAO (SN51 live FlowNet)
   const negBytes = hexToBytes("0x8253863b21fdffffffffffffffffffff");
@@ -39,9 +52,11 @@ test("SCALE decoders handle signed i128, U64F64, and checkpoints accurately", ()
   assert.deepEqual(decodeCheckpoint(null), { block: 0, elapsed: 0 });
 });
 
-test("projectFinneySubnetFlow mirrors credited_flow.rs aging and pending pool fraction", () => {
-  // Real Finney spec 600 bytes captured at block 9,764,012 for SN64 (Chutes):
-  // FlowNet ≈ +846.21 τ, FlowUnmatured withheld ≈ 1011.83 τ + covers ≈ 2.74 τ => credited ≈ -168.36 τ
+test("projectFinneySubnetFlow mirrors v603 credited_flow.rs aging, short-cover restoration, and pending pool fraction", () => {
+  // Real Finney bytes captured at block 9,764,012 for SN64 (Chutes):
+  // FlowNet ≈ +846.21 τ, FlowUnmatured withheld ≈ 1011.83 τ, covers ≈ 2.74 τ.
+  // Under spec 603, short covers no longer subtract from reported U or R:
+  // U = withheld ≈ 1011.83 τ => credited R = 846.21 - 1011.83 ≈ -165.62 τ.
   const currentBlock = 9_764_012;
   const decayClockNow = currentBlock / 432_000;
   const maturityClockNow = currentBlock / 216_000;
@@ -56,10 +71,11 @@ test("projectFinneySubnetFlow mirrors credited_flow.rs aging and pending pool fr
     subnetTaoHex: "0x00409c3b64290000", // ~45,510 TAO (just to verify ratio math)
   });
 
-  assert.ok(Math.abs(sn64.rawNetTao - 846.2) < 0.2);
-  assert.ok(Math.abs(sn64.unmaturedTao - 1014.57) < 0.2);
-  assert.ok(Math.abs(sn64.creditedTao - (-168.36)) < 0.2);
-  // Covers do not enter price-only pending_tao; only withheld (+ initial funding) does.
-  assert.ok(sn64.pendingTao < sn64.unmaturedTao);
+  assert.ok(Math.abs(sn64.rawNetTao - 846.21) < 0.2);
+  assert.ok(Math.abs(sn64.unmaturedTao - 1011.83) < 0.2);
+  assert.ok(Math.abs((sn64.coversTao ?? 0) - 2.74) < 0.1);
+  assert.ok(Math.abs(sn64.creditedTao - (-165.62)) < 0.2);
+  // With no initial funding, price-only pendingTao equals reported unmaturedTao (withheld only).
+  assert.ok(Math.abs(sn64.pendingTao - sn64.unmaturedTao) < 1e-9);
   assert.ok(sn64.pendingFraction > 0 && sn64.pendingFraction < 1);
 });
