@@ -594,6 +594,59 @@ export function alphaEmissionRate(totalAlpha: number) {
 
 export type FlowRankMode = "v600-sqrt-pool" | "v509-raw-tao";
 
+export type LiveFlowGateMode =
+  | "buyback-override"
+  | "live-flow-gate"
+  | "live-price-gate"
+  | "preview-flow-gate"
+  | "compare-price-gate";
+
+// Resolves active Stage-1 & Stage-3 parameters so Live mode automatically tracks
+// Finney's on-chain FlowGateEnabled, T, lambda, and K without requiring a redeploy
+// when governance flips FlowGateEnabled from false to true.
+export function resolveLiveFlowGateState(params: {
+  liveFlowGateEnabled: boolean;
+  liveFlowGateTemperature: number;
+  liveMaturityLambda: number;
+  liveLiquidityKTao: number;
+  flowGateOverride: boolean | null;
+  temperatureOverride: number | null;
+  maturityLambdaOverride: number | null;
+  liquidityKTaoOverride: number | null;
+  buybackActive: boolean;
+}) {
+  const normalizedOverride = params.flowGateOverride === params.liveFlowGateEnabled
+    ? null
+    : params.flowGateOverride;
+  const effectiveFlowGateEnabled = params.buybackActive
+    ? true
+    : (normalizedOverride ?? params.liveFlowGateEnabled);
+  const scenarioTemperature = params.temperatureOverride ?? params.liveFlowGateTemperature;
+  const scenarioMaturityLambda = params.maturityLambdaOverride ?? params.liveMaturityLambda;
+  const scenarioLiquidityKTao = params.liquidityKTaoOverride ?? params.liveLiquidityKTao;
+  const activeTemperature = effectiveFlowGateEnabled ? scenarioTemperature : params.liveFlowGateTemperature;
+  const activeMaturityLambda = effectiveFlowGateEnabled ? scenarioMaturityLambda : params.liveMaturityLambda;
+  const activeLiquidityKTao = effectiveFlowGateEnabled ? scenarioLiquidityKTao : params.liveLiquidityKTao;
+  const isFollowingLive = !params.buybackActive && normalizedOverride === null;
+  const mode: LiveFlowGateMode = params.buybackActive
+    ? "buyback-override"
+    : isFollowingLive
+      ? (params.liveFlowGateEnabled ? "live-flow-gate" : "live-price-gate")
+      : (effectiveFlowGateEnabled ? "preview-flow-gate" : "compare-price-gate");
+
+  return {
+    mode,
+    isFollowingLive,
+    effectiveFlowGateEnabled,
+    scenarioTemperature,
+    scenarioMaturityLambda,
+    scenarioLiquidityKTao,
+    activeTemperature,
+    activeMaturityLambda,
+    activeLiquidityKTao,
+  };
+}
+
 export type FlowGateOptions = {
   priceGateEnabled?: boolean;
   flowGateEnabled?: boolean;

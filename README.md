@@ -1,15 +1,16 @@
 # Tensor Lens — Bittensor Emissions Lab
 
 Tensor Lens gives subnet owners and miners a shared view of the same emissions
-system under **Bittensor Release 505–603** (including Release 508's pool
+system under **Bittensor Release 505–604** (including Release 508's pool
 liquidity tax, Release 509/600's composable Flow Gate + matured-price discount,
 and Release 603's `FlowPriceLiquidityK` pool-depth ramp + short-cover credit
 restoration).
-Explore EMA-driven TAO emission shares matching live Finney v603 (`λ = 1`,
-`K = 1,000 τ`, `FlowGateEnabled = false`) with an instant preview of TaoFlow V2
-(`T = 50`, `credited ÷ √pool`), how UID 0 miner burn and eTAO emission weight
-splits reduce miner liquidation without cutting TAO share (contrasted with
-`pre-v505`), and when the root-proportion alpha injection cap binds.
+Explore EMA-driven TAO emission shares that automatically track live Finney
+on-chain gate parameters (`FlowGateEnabled`, `T`, `λ`, `K`) — seamlessly
+promoting V600 Gated Flow (`credited ÷ √pool`) to the primary calculation as
+soon as governance activates `FlowGateEnabled = true` on-chain — plus UID 0
+miner burn, eTAO emission weight splits (contrasted with `pre-v505`), and the
+root-proportion alpha injection cap.
 
 ![alt text](image.png)
 
