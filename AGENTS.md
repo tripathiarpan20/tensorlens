@@ -43,19 +43,20 @@ cap under Bittensor Release 505.
   reduces miner alpha liquidation only, while the TAO emission slider stays
   grayed out / locked to the EMA-driven share by default and unlocks only when
   the user checks `Model hypothetical TAO emission jump`.
-- Maintain the documented Release 505–603 normalization order: Stage 1 effective
+- Maintain the documented Release 505–604 normalization order: Stage 1 effective
   EMA price (`(1 - λ * min(pending/pool, 1)) * (pool / (pool + K))` when `K > 0`,
   with `0` at `pool = 0`), Hill price gate (`PriceGateEnabled = true`, midpoint
   `EmissionBarRank = 48`), credited-flow rank sigmoid (`FlowGateEnabled`,
-  `T = 50` when previewed, ranked by `credited_tao ÷ √pool_tao` under v600+),
-  then enabled-subnet redistribution (no `(1 - MinerBurned)` step). Under v603,
+  live `FlowGateTemperature`, ranked by `credited_tao ÷ √pool_tao` under v600+),
+  then enabled-subnet redistribution (no `(1 - MinerBurned)` step). Under v603+,
   short covers restore `R` immediately so reported `U` uses `withheld` only
-  (excluding `FlowUnmatured.covers`). Default the UI to live Finney chain state
-  (`FlowGateEnabled = false`, live `FlowPriceMaturityLambda = 1.0`, live
-  `FlowPriceLiquidityK = 1,000 TAO`, matching TaoStats & Taoswap) while fetching
-  live forward-only flow accumulators from Finney public RPC (`/api/finney/flow`)
-  and providing a `Live (Price Gate) / Preview V509 Flow Gate` switch to model
-  post-activation TaoFlow V2.
+  (excluding `FlowUnmatured.covers`). Default the UI to automatically track live
+  Finney chain state from `/api/finney/flow` (`FlowGateEnabled`,
+  `FlowGateTemperature`, `FlowPriceMaturityLambda`, `FlowPriceLiquidityK`): when
+  `FlowGateEnabled = false`, default to `Live (Price Gate)` with a
+  `Preview V600 Flow Gate` switch; when governance flips `FlowGateEnabled = true`,
+  automatically promote `Live (V600 Gated Flow)` to the primary calculation with
+  a `Compare: Price Gate` switch.
 - Release 505 lifted the pre-v505 33% minimum miner emission floor and 33%
   combined burn+recycle cap; owner (`<= 33%`, `>= 18%` leased), validator
   (`<= 50%` and strictly `> root_baseline_share`), gamma (`<= 10%` per target),

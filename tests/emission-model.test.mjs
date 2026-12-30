@@ -50,6 +50,7 @@ import {
   MAX_POOL_LIQUIDITY_TAX_RATE,
   projectRootPropMaturity,
   resolveGammaShare,
+  resolveLiveFlowGateState,
   resolveMaturedPrice,
   resolveMinerShare,
   rootProportionForAlpha,
@@ -1787,4 +1788,104 @@ test("v603 FlowPriceLiquidityK pool-depth ramp scales Stage 1, preserves flash-b
     bruteDay0.liquidityFactor > calculateLiquidityRampFactor(sn7.totalTao, 1000),
     "burning X TAO lifts pool depth without adding unmatured U, raising liquidityFactor",
   );
+});
+
+test("resolveLiveFlowGateState auto-switches to live V600 Gated Flow when on-chain FlowGateEnabled flips true", () => {
+  // Pre-activation: Finney has FlowGateEnabled = false, live mode runs Price Gate only with live lambda & K.
+  const preLive = resolveLiveFlowGateState({
+    liveFlowGateEnabled: false,
+    liveFlowGateTemperature: 50,
+    liveMaturityLambda: 1,
+    liveLiquidityKTao: 1000,
+    flowGateOverride: null,
+    temperatureOverride: null,
+    maturityLambdaOverride: null,
+    liquidityKTaoOverride: null,
+    buybackActive: false,
+  });
+  assert.equal(preLive.mode, "live-price-gate");
+  assert.equal(preLive.effectiveFlowGateEnabled, false);
+  assert.equal(preLive.activeMaturityLambda, 1);
+  assert.equal(preLive.activeLiquidityKTao, 1000);
+
+  // User clicks Preview V600 Flow Gate before activation.
+  const prePreview = resolveLiveFlowGateState({
+    liveFlowGateEnabled: false,
+    liveFlowGateTemperature: 50,
+    liveMaturityLambda: 1,
+    liveLiquidityKTao: 1000,
+    flowGateOverride: true,
+    temperatureOverride: 24.59,
+    maturityLambdaOverride: null,
+    liquidityKTaoOverride: null,
+    buybackActive: false,
+  });
+  assert.equal(prePreview.mode, "preview-flow-gate");
+  assert.equal(prePreview.effectiveFlowGateEnabled, true);
+  assert.equal(prePreview.activeTemperature, 24.59);
+
+  // Post-activation: Finney flips FlowGateEnabled = true (and e.g. T = 24.59).
+  // Default live state (flowGateOverride = null) immediately promotes V600 Gated Flow to the main calculation.
+  const postLive = resolveLiveFlowGateState({
+    liveFlowGateEnabled: true,
+    liveFlowGateTemperature: 24.59,
+    liveMaturityLambda: 1,
+    liveLiquidityKTao: 1000,
+    flowGateOverride: null,
+    temperatureOverride: null,
+    maturityLambdaOverride: null,
+    liquidityKTaoOverride: null,
+    buybackActive: false,
+  });
+  assert.equal(postLive.mode, "live-flow-gate");
+  assert.equal(postLive.isFollowingLive, true);
+  assert.equal(postLive.effectiveFlowGateEnabled, true);
+  assert.equal(postLive.activeTemperature, 24.59);
+
+  // If user had preview open when Finney flipped true, override normalizes back to live-flow-gate.
+  const postFromPreview = resolveLiveFlowGateState({
+    liveFlowGateEnabled: true,
+    liveFlowGateTemperature: 50,
+    liveMaturityLambda: 1,
+    liveLiquidityKTao: 1000,
+    flowGateOverride: true,
+    temperatureOverride: null,
+    maturityLambdaOverride: null,
+    liquidityKTaoOverride: null,
+    buybackActive: false,
+  });
+  assert.equal(postFromPreview.mode, "live-flow-gate");
+  assert.equal(postFromPreview.isFollowingLive, true);
+
+  // Post-activation comparison toggle: Compare Price Gate only.
+  const postComparePrice = resolveLiveFlowGateState({
+    liveFlowGateEnabled: true,
+    liveFlowGateTemperature: 50,
+    liveMaturityLambda: 1,
+    liveLiquidityKTao: 1000,
+    flowGateOverride: false,
+    temperatureOverride: 9.07,
+    maturityLambdaOverride: 0.5,
+    liquidityKTaoOverride: 2500,
+    buybackActive: false,
+  });
+  assert.equal(postComparePrice.mode, "compare-price-gate");
+  assert.equal(postComparePrice.effectiveFlowGateEnabled, false);
+  assert.equal(postComparePrice.activeMaturityLambda, 1);
+  assert.equal(postComparePrice.activeLiquidityKTao, 1000);
+
+  // Tab 05 buyback override always forces Flow Gate on.
+  const buyback = resolveLiveFlowGateState({
+    liveFlowGateEnabled: false,
+    liveFlowGateTemperature: 50,
+    liveMaturityLambda: 1,
+    liveLiquidityKTao: 1000,
+    flowGateOverride: null,
+    temperatureOverride: null,
+    maturityLambdaOverride: null,
+    liquidityKTaoOverride: null,
+    buybackActive: true,
+  });
+  assert.equal(buyback.mode, "buyback-override");
+  assert.equal(buyback.effectiveFlowGateEnabled, true);
 });
